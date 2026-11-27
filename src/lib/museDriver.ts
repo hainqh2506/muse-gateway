@@ -226,6 +226,9 @@ class MuseDriverService {
   // process-wide, so accounts on different proxies can't share a browser.
   // Key '' = direct connection.
   private browsers: Map<string, Browser> = new Map();
+  // In-flight launches per proxy: parallel requests on a cold start must
+  // share one launch, or each spawns a Chrome and all but the last leak.
+  private launching: Map<string, Promise<Browser>> = new Map();
   private slots: Map<string, AccountSlot> = new Map();
   // Busy is per PAGE (lane), not per account — one account serves up to
   // laneCap() in-flight requests concurrently.
@@ -265,6 +268,18 @@ class MuseDriverService {
   private async ensureBrowser(proxyKey: string): Promise<Browser> {
     const existing = this.browsers.get(proxyKey);
     if (existing?.connected) return existing;
+    const pending = this.launching.get(proxyKey);
+    if (pending) return pending;
+    const launch = this.launchBrowser(proxyKey, existing).finally(() => {
+      this.launching.delete(proxyKey);
+    });
+    this.launching.set(proxyKey, launch);
+    return launch;
+  }
+
+  private async launchBrowser(proxyKey: string, stale?: Browser): Promise<Browser> {
+    // A disconnected browser left in the map may still own processes.
+    if (stale) { try { await stale.close(); } catch {} }
 
     const browserInfo = getBrowserExecutable('chrome');
     if (!browserInfo) {
@@ -1997,7 +2012,10 @@ class MuseDriverService {
 
   async close(): Promise<void> {
     this.slots.clear();
-    const browsers = [...this.browsers.values()];
+    const pending = [...this.launching.values()];
+    this.launching.clear();
+    const launched = await Promise.all(pending.map((p) => p.catch(() => null)));
+    const browsers = [...new Set([...this.browsers.values(), ...launched.filter((b): b is Browser => !!b)])];
     this.browsers.clear();
     await Promise.all(browsers.map(async (b) => {
       try { await b.close(); } catch {}
