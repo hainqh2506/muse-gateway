@@ -464,12 +464,24 @@ function pruneLoginJobs(): void {
   }
 }
 
-/** Puppeteer cookie jar → the `name=value; …` string the session store eats. */
-function cookiesToHeader(cookies: { name: string; value: string }[]): string {
+function isMuseDomain(domain: string | undefined): boolean {
+  const d = String(domain || '').replace(/^\./, '').toLowerCase();
+  return d === 'muse.ai' || d.endsWith('.muse.ai');
+}
+
+/** Puppeteer cookie jar → the `name=value; …` string the session store eats.
+ * Only muse.ai cookies: the login flow bounces through Meta and loads ad
+ * pixels, and their cookies (three `datr`, several `__cf_bm`) would collide
+ * by name when the driver replays the header onto muse.ai. */
+function cookiesToHeader(cookies: { name: string; value: string; domain?: string }[]): string {
   return cookies
-    .filter((c) => c.name && c.value)
+    .filter((c) => c.name && c.value && isMuseDomain(c.domain))
     .map((c) => `${c.name}=${c.value}`)
     .join('; ');
+}
+
+function hatchSess(cookies: { name: string; value: string; domain?: string }[]): string | null {
+  return cookies.find((c) => c.name === 'hatch_sess' && !!c.value && isMuseDomain(c.domain))?.value ?? null;
 }
 
 /** Start the capture job — returns immediately; the browser keeps polling
@@ -524,6 +536,20 @@ async function runLoginCapture(
   try {
     const pages = await browser.pages();
     const page = pages.length > 0 ? pages[0] : await browser.newPage();
+    // The login profile is reused across captures, so it still holds the
+    // previous account's session: without a wipe the poll below sees that
+    // hatch_sess at once, closes the window and re-saves the old account.
+    // Wipe Meta's cookies too, or "Continue with Meta" signs straight back
+    // into the same account.
+    let staleSess: string | null = null;
+    try {
+      const cdp = await page.createCDPSession();
+      await cdp.send('Network.clearBrowserCookies');
+      await cdp.detach().catch(() => {});
+    } catch {
+      // Could not wipe — still refuse to capture the session already there.
+      staleSess = hatchSess(await browser.cookies().catch(() => []));
+    }
     try {
       await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } catch {
@@ -541,8 +567,8 @@ async function runLoginCapture(
         // Browser-level jar — catches hatch_sess whichever muse.ai
         // subdomain the login flow bounced through.
         const cookies = await browser.cookies();
-        const hasSession = cookies.some((c) => c.name === 'hatch_sess' && !!c.value);
-        if (hasSession) {
+        const sess = hatchSess(cookies);
+        if (sess && sess !== staleSess) {
           const cookieHeader = cookiesToHeader(cookies);
           let session: Profile;
           if (job.targetSessionId) {
