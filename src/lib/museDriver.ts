@@ -1,8 +1,8 @@
 import os from 'node:os';
-import puppeteer, { Browser, BrowserContext, Page } from 'puppeteer-core';
+import type { Browser, BrowserContext, Page } from 'puppeteer-core';
 import fs from 'fs';
 import path from 'path';
-import { getBrowserExecutable, getSavedSessions, parseCookieString, formatCookiesForPuppeteer } from './museService';
+import { getBrowserExecutable, getSavedSessions, parseCookieString, formatCookiesForPuppeteer, launchChrome } from './museService';
 import { settingsService } from './settings';
 import { parseCommandRequests, isCommandAllowed, runLocalCommand } from './toolBridge';
 import './logBuffer';
@@ -287,8 +287,6 @@ class MuseDriverService {
     }
 
     const args = [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
       '--window-size=1280,800',
@@ -302,7 +300,7 @@ class MuseDriverService {
     ];
     if (proxyKey) args.push(`--proxy-server=${proxyKey}`);
 
-    const browser = await puppeteer.launch({
+    const browser = await launchChrome({
       executablePath: browserInfo.path,
       headless: true,
       args,

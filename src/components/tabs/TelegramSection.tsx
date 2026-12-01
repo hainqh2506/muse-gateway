@@ -180,7 +180,7 @@ export function TelegramSection() {
               <Input
                 label={t('Chats được phép')}
                 placeholder="123456789, 987654321"
-                hint={t('Danh sách Telegram chat ID, cách nhau bằng dấu phẩy. Để trống = ai cũng dùng được. Khi bị chặn, bot tự trả lời kèm chat ID để bạn thêm vào đây.')}
+                hint={t('Danh sách Telegram chat ID, cách nhau bằng dấu phẩy. Để trống = bot không phục vụ ai. Nhắn bot một lần, nó trả lời kèm chat ID để bạn thêm vào đây.')}
                 value={allowedChats}
                 onChange={(e) => setAllowedChats(e.target.value)}
               />

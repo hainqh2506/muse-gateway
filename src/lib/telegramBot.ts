@@ -314,7 +314,9 @@ class TelegramBotService {
     const allowed = new Set(
       s.telegramAllowedChats.split(',').map((x) => x.trim()).filter(Boolean),
     );
-    if (allowed.size && !allowed.has(String(chatId))) {
+    // An empty list serves nobody: an open bot lets any Telegram user spend
+    // the pool's accounts. Blocked chats still learn their ID to add.
+    if (!allowed.has(String(chatId))) {
       await this.reply(chatId, `Chat này chưa được phép dùng bot.\nChat ID của bạn: ${chatId}\nThêm ID này vào "Chats được phép" trong dashboard Muse Gateway để mở.`);
       return;
     }

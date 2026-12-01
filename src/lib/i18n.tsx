@@ -127,8 +127,8 @@ const DICT: Record<string, DictEntry> = {
   'Tỉ lệ mặc định': { en: 'Default ratio', zh: '' },
   'Thời lượng video (giây)': { en: 'Video duration (seconds)', zh: '' },
   'Chats được phép': { en: 'Allowed chats', zh: '' },
-  'Danh sách Telegram chat ID, cách nhau bằng dấu phẩy. Để trống = ai cũng dùng được. Khi bị chặn, bot tự trả lời kèm chat ID để bạn thêm vào đây.': {
-    en: 'Comma-separated Telegram chat IDs. Empty = anyone can use it. When a chat is blocked, the bot replies with its chat ID so you can add it here.',
+  'Danh sách Telegram chat ID, cách nhau bằng dấu phẩy. Để trống = bot không phục vụ ai. Nhắn bot một lần, nó trả lời kèm chat ID để bạn thêm vào đây.': {
+    en: 'Comma-separated Telegram chat IDs. Empty = the bot serves nobody. Message the bot once and it replies with your chat ID to add here.',
     zh: '',
   },
   'Lưu cấu hình': { en: 'Save config', zh: '' },

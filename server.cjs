@@ -1,5 +1,4 @@
 const express = require('express');
-const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -11,7 +10,16 @@ const DATA_DIR = path.join(__dirname, 'data');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const USER_DATA_DIR = path.join(__dirname, '.browser-profile');
 
-app.use(cors());
+// Legacy hub: it returns saved cookies (GET /api/sessions) and can launch a
+// browser, so it must answer this machine only — loopback bind below, no
+// CORS headers, and any request a foreign web page sends is refused.
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && !LOCAL_ORIGIN.test(origin)) return res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
+  if (req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not allowed.' });
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -406,7 +414,7 @@ app.post('/api/bookmarklet', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, process.env.MUSE_HOST || '127.0.0.1', () => {
   console.log(`===============================================`);
   console.log(`🚀 Muse Session Hub đang chạy tại: http://localhost:${PORT}`);
   console.log(`===============================================`);

@@ -65,7 +65,7 @@ npm install
 npm run dev
 ```
 
-The dashboard opens at http://localhost:3000 and the API lives under `/v1`. Runtime data goes to `./data`; set `MUSE_DATA_DIR` to use another folder. `data/` never ships in a release.
+The dashboard opens at http://localhost:3000 and the API lives under `/v1`. `npm run dev` and `npm start` listen on 127.0.0.1 only: on a LAN address anyone nearby could reach the dashboard and the saved account cookies. Runtime data goes to `./data`; set `MUSE_DATA_DIR` to use another folder. `data/` never ships in a release.
 
 Run the tests, which need no browser or Muse account:
 

@@ -227,19 +227,45 @@ function killProfileBrowsers(userDataDir: string): void {
   } catch {}
 }
 
-/** puppeteer.launch with one recovery retry: if the profile dir is locked
+const NO_SANDBOX_ARGS = ['--no-sandbox', '--disable-setuid-sandbox'];
+
+/** Chrome keeps its sandbox unless it can't have one: as root (Chrome
+ *  refuses to start sandboxed) or when MUSE_CHROME_NO_SANDBOX=1. Without it
+ *  a compromised muse.ai page renderer runs with this user's full rights. */
+function sandboxDisabled(): boolean {
+  return process.env.MUSE_CHROME_NO_SANDBOX === '1' || process.getuid?.() === 0;
+}
+
+/** puppeteer.launch with the sandbox policy above. A host whose kernel
+ *  blocks Chrome's sandbox (some containers, locked-down user namespaces)
+ *  gets one retry without it, with a warning, rather than no browser. */
+export async function launchChrome(
+  opts: NonNullable<Parameters<typeof puppeteer.launch>[0]>,
+): Promise<import('puppeteer-core').Browser> {
+  const args = (opts.args ?? []).filter((a) => !NO_SANDBOX_ARGS.includes(a));
+  if (sandboxDisabled()) return puppeteer.launch({ ...opts, args: [...NO_SANDBOX_ARGS, ...args] });
+  try {
+    return await puppeteer.launch({ ...opts, args });
+  } catch (err: any) {
+    if (!/sandbox|namespace|zygote/i.test(String(err?.message || err))) throw err;
+    console.warn('[Chrome] sandbox unavailable on this host — starting without it. Set MUSE_CHROME_NO_SANDBOX=1 to skip this retry.');
+    return puppeteer.launch({ ...opts, args: [...NO_SANDBOX_ARGS, ...args] });
+  }
+}
+
+/** launchChrome with one recovery retry: if the profile dir is locked
  * by a leftover browser, kill it and launch again instead of erroring. */
 async function launchWithProfileRetry(
-  opts: Parameters<typeof puppeteer.launch>[0],
+  opts: NonNullable<Parameters<typeof puppeteer.launch>[0]>,
 ): Promise<import('puppeteer-core').Browser> {
   try {
-    return await puppeteer.launch(opts);
+    return await launchChrome(opts);
   } catch (err: any) {
     const msg = String(err?.message || err);
     if (!/already running|userDataDir|ProcessSingleton|profile directory/i.test(msg)) throw err;
     killProfileBrowsers(String(opts?.userDataDir || ''));
     await new Promise((r) => setTimeout(r, 800));
-    return await puppeteer.launch(opts);
+    return await launchChrome(opts);
   }
 }
 
@@ -281,8 +307,6 @@ export async function launchBrowserWithCookies(
     userDataDir: USER_DATA_DIR,
     args: [
       '--start-maximized',
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
       '--disable-infobars',
       '--window-name=Muse_Web_Session',
       ...(proxy ? [`--proxy-server=${proxy.protocol}//${proxy.host}`] : []),
@@ -520,8 +544,6 @@ async function runLoginCapture(
       userDataDir: LOGIN_USER_DATA_DIR,
       args: [
         '--start-maximized',
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
         '--disable-infobars',
         '--window-name=Muse_Login_Capture',
       ],

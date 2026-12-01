@@ -120,8 +120,12 @@ export function buildProjectContext(cwd: string | null): string {
 // on the user's machine, so we detect that ask, execute it locally, and paste
 // the output back into the thread — turning Muse into a local agent.
 //
-// MUSE_CMD_MODE: 'auto' (default, run anything Muse asks), 'readonly'
-// (read-only allowlist), 'off' (disable the loop).
+// MUSE_CMD_MODE: 'off' (default — never run anything), 'readonly'
+// (read-only allowlist), 'auto' (run anything Muse asks).
+//
+// Off by default: in 'auto' any prompt — from an API caller, an MCP client,
+// a Telegram chat, or text the model was shown — can make this machine run
+// a shell command. Turn it on only for a trusted, local-only setup.
 
 const ASK_HINT =
   /chạy|dán|paste|nhấn enter|gửi lại|send (it|the)|run (this|it|the|these|lệnh)|execute|lệnh này|câu lệnh|hãy chạy|thử chạy|chạy lệnh/i;
@@ -129,8 +133,16 @@ const ASK_HINT =
 const READONLY_CMD =
   /^(dir\b|ls\b|type\b|cat\b|findstr\b|rg\b|git\s+(status|log|diff|show|ls-files|branch|rev-parse|remote)\b|tokei\b|cloc\b|where\b|echo\b|tree\b|pwd\b|whoami\b|hostname\b|node\s+--version|npm\s+--version|bun\s+--version|python\s+--version)/i;
 
+export type CmdMode = 'off' | 'readonly' | 'auto';
+
+/** The configured mode; anything unrecognised counts as 'off'. */
+export function cmdMode(): CmdMode {
+  const mode = (process.env.MUSE_CMD_MODE || '').trim().toLowerCase();
+  return mode === 'auto' || mode === 'readonly' ? mode : 'off';
+}
+
 export function isCommandAllowed(cmd: string): boolean {
-  const mode = process.env.MUSE_CMD_MODE || 'auto';
+  const mode = cmdMode();
   if (mode === 'off') return false;
   if (mode === 'readonly') return READONLY_CMD.test(cmd.trim());
   return true;
