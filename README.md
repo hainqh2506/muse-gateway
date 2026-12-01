@@ -65,7 +65,9 @@ npm install
 npm run dev
 ```
 
-The dashboard opens at http://localhost:3000 and the API lives under `/v1`. `npm run dev` and `npm start` listen on 127.0.0.1 only: on a LAN address anyone nearby could reach the dashboard and the saved account cookies. Runtime data goes to `./data`; set `MUSE_DATA_DIR` to use another folder. `data/` never ships in a release.
+The dashboard opens at http://localhost:3000 and the API lives under `/v1`. `npm run dev` and `npm start` listen on 127.0.0.1 only: on a LAN address anyone nearby could reach the dashboard and the saved account cookies.
+
+Settings that have no dashboard switch (shell-command mode, data folder, media retention, Chrome sandbox…) are environment variables, all listed with their defaults in `.env.example`. Next.js loads `.env` on its own. `npm run env:merge` previews rebuilding `.env` from that template: same groups and comments, your values kept, new keys added. Add `-- --apply` to write it (the old file is backed up), or `-- --set MUSE_CMD_MODE=readonly` to flip one switch. It prints key names only, never values. Runtime data goes to `./data`; set `MUSE_DATA_DIR` to use another folder. `data/` never ships in a release.
 
 Run the tests, which need no browser or Muse account:
 

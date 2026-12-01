@@ -9,6 +9,7 @@
     "postbuild": "node scripts/postbuild.mjs",
     "start": "next start -H 127.0.0.1",
     "server": "node server.cjs",
+    "env:merge": "node scripts/env-merge.mjs",
     "test": "node --import ./scripts/test-resolve.mjs --test src/lib/gateway.test.ts src/lib/mcp.test.ts",
     "license:gen": "node scripts/gen-license.mjs",
     "license:keypair": "node scripts/gen-keypair.mjs",

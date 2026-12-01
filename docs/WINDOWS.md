@@ -19,9 +19,12 @@ git clone https://github.com/hainqh2506/muse-gateway.git
 cd muse-gateway
 git checkout linux-local
 npm ci
-$env:MUSE_DATA_DIR = "D:\muse-data"   # nơi lưu tài khoản, key, ảnh/video
+npm run env:merge -- --apply           # tạo .env từ .env.example (mặc định an toàn)
+notepad .env                           # bỏ dấu # ở MUSE_DATA_DIR, đặt vd. D:\muse-data
 npm run dev                            # http://localhost:3000, chỉ máy này truy cập được
 ```
+
+Mọi công tắc không có trên dashboard đều nằm trong `.env`: chế độ chạy lệnh shell, thư mục dữ liệu, thời gian giữ file media, sandbox Chrome… `.env.example` liệt kê đủ kèm giá trị mặc định. Sau mỗi lần `git pull`, chạy `npm run env:merge` để xem có key mới không. Lệnh này giữ nguyên giá trị bạn đã đặt, chỉ in tên key, không in giá trị. Muốn đổi một công tắc mà không mở file thì dùng `npm run env:merge -- --set MUSE_CMD_MODE=readonly --apply`. Lệnh này chỉ nhận giá trị hợp lệ và từ chối các key bí mật. `.env` đã nằm trong `.gitignore`.
 
 Dùng cho cá nhân thì như trên là đủ. Muốn chạy bản build (nhanh hơn, ít tốn RAM hơn):
 
@@ -33,7 +36,7 @@ $env:PORT = "3000"
 node .next\standalone\server.js
 ```
 
-Không dùng `npm start` (`next start`): dự án build kiểu `standalone`, nên file cần chạy là `server.js` như trên. Trên Windows, bước build `standalone` có thể cần bật Developer Mode để tạo được symlink.
+Không dùng `npm start` (`next start`): dự án build kiểu `standalone`, nên file cần chạy là `server.js` như trên. Lúc build, Next chép một bản `.env` vào `.next\standalone\`, nên sửa `.env` xong phải build lại, hoặc đặt biến trong shell như trên (biến trong shell luôn được ưu tiên hơn). Script đóng gói (`npm run package`) tự xóa bản chép đó, để `.env` của bạn không bao giờ lọt vào gói phát hành. Trên Windows, bước build `standalone` có thể cần bật Developer Mode để tạo được symlink.
 
 Gateway tự tìm Chrome ở `C:\Program Files\Google\Chrome\...`. Nếu Chrome nằm chỗ khác, đặt `$env:MUSE_BROWSER_PATH = "đường\dẫn\chrome.exe"`.
 

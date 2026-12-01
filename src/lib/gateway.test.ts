@@ -17,6 +17,7 @@ import { buildTaskPrompt, parseTaskInput, signWebhook } from './taskInput.ts';
 import { mp3DurationSec } from './mp3.ts';
 import { mediaUsage, sumMediaUsage } from './usageMedia.ts';
 import { cmdMode, isCommandAllowed } from './toolBridge.ts';
+import { activeLines, differences, rebuild, templateKeys, valueOf } from '../../scripts/env-merge.mjs';
 import { MAX_SPEECH_TASK_CHARS, parseVoiceCommand, speechOf, buildSpeechPrompt, museSpeed, museVoice, parseSpeechOptions, speechTextError } from './speech.ts';
 
 test('requested length reads the number after "video"', () => {
@@ -387,4 +388,69 @@ test('shell commands from Muse replies are off unless opted in', () => {
     if (saved === undefined) delete process.env.MUSE_CMD_MODE;
     else process.env.MUSE_CMD_MODE = saved;
   }
+});
+
+const ENV_EXAMPLE = new URL('../../.env.example', import.meta.url);
+
+test('env example matches code defaults', async () => {
+  const { readFileSync } = await import('node:fs');
+  const lines = readFileSync(ENV_EXAMPLE, 'utf8').split('\n');
+  const active = Object.fromEntries([...activeLines(lines)].map(([k, l]) => [k, valueOf(l)]));
+  // Each value is what the code does when the variable is unset; a new
+  // active key in the template must be added here with its code default.
+  assert.deepEqual(active, {
+    MUSE_CMD_MODE: 'off',
+    MUSE_CHROME_NO_SANDBOX: '0',
+    MUSE_LANES_PER_ACCOUNT: '0',
+    MUSE_MEDIA_TIMEOUT_MS: '900000',
+    MUSE_LONG_RENDER_GRACE_MS: '300000',
+    MUSE_MEDIA_TTL_HOURS: '48',
+    MUSE_MEDIA_MAX_MB: '1024',
+    MUSE_MEDIA_EPHEMERAL: '0',
+    MUSE_MEDIA_GRACE_MIN: '60',
+  });
+});
+
+test('env example lists every MUSE_* variable the code reads', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const files = [join(root, 'server.cjs')];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(ts|tsx|mjs|cjs)$/.test(e.name) && !e.name.includes('.test.')) files.push(p);
+    }
+  };
+  walk(join(root, 'src'));
+  const read = new Set<string>();
+  for (const f of files) for (const m of readFileSync(f, 'utf8').matchAll(/process\.env\.(MUSE_[A-Z0-9_]+)/g)) read.add(m[1]);
+  const listed = new Set(templateKeys(readFileSync(ENV_EXAMPLE, 'utf8').split('\n')));
+  assert.deepEqual([...read].filter((k) => !listed.has(k)).sort(), []);
+});
+
+test('env merge keeps values, adds new keys, groups extras', () => {
+  const example = ['# A', '# Giá trị: off | auto', 'MODE=off', 'N=5', '# OPT=x'];
+  const { lines, report } = rebuild(['MODE=auto', 'OPT=mine', 'OLD=1', '# stale comment'], example);
+  assert.deepEqual(lines.slice(0, 5), ['# A', '# Giá trị: off | auto', 'MODE=auto', 'N=5', 'OPT=mine']);
+  assert.deepEqual(lines.slice(-1), ['OLD=1']);
+  assert.deepEqual(report.kept, ['MODE']);
+  assert.deepEqual(report.added, ['N']);
+  assert.deepEqual(report.enabledOptional, ['OPT']);
+  assert.deepEqual(report.extra, ['OLD']);
+  assert.deepEqual(differences(['MODE=auto', 'N=7'], example), [['MODE', 'off', 'auto'], ['N', null, null]]);
+});
+
+test('env merge --set checks the template type and refuses secrets', () => {
+  const example = ['# Giá trị: off | readonly | auto', 'MUSE_CMD_MODE=off', 'N=5', 'FLAG=true', 'API_TOKEN=x'];
+  const set = (k: string, v: string) => rebuild([], example, { setValues: new Map([[k, v]]) });
+  assert.equal(set('MUSE_CMD_MODE', 'readonly').lines[1], 'MUSE_CMD_MODE=readonly');
+  assert.throws(() => set('MUSE_CMD_MODE', 'yes'), /off \| readonly \| auto/);
+  assert.equal(set('N', '9').lines[2], 'N=9');
+  assert.throws(() => set('N', 'abc'), /cùng loại/);
+  assert.throws(() => set('FLAG', '7'), /cùng loại/);
+  assert.throws(() => set('API_TOKEN', 'y'), /bí mật/);
+  assert.throws(() => set('NOPE', '1'), /không có trong/);
 });

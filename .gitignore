@@ -5,6 +5,9 @@
 *.log
 target/
 data/
+.env
+.env.*
+!.env.example
 dist/
 
 license-server/db.json

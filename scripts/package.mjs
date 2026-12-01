@@ -65,6 +65,12 @@ if (fs.existsSync(publicSrc)) {
 for (const p of ['data', 'scripts', '.license-private.pem', '.git']) {
   fs.rmSync(path.join(dist, p), { recursive: true, force: true });
 }
+// `next build` copies the project's .env / .env.production into the
+// standalone dir — the builder's local config (and any secret in it) must
+// never ship.
+for (const f of fs.readdirSync(dist)) {
+  if (/^\.env(\..+)?$/.test(f) && f !== '.env.example') fs.rmSync(path.join(dist, f), { force: true });
+}
 
 // Source maps are dev-only — stripping them from the traced node_modules
 // (~68MB under next/dist/compiled alone) keeps the package lean.
