@@ -760,6 +760,10 @@ const DICT: Record<string, DictEntry> = {
   "Ảnh tham chiếu gửi kèm prompt": { en: "Reference images sent with the prompt" },
   "Ảnh vào": { en: "Images in" },
   "Media ra": { en: "Media out" },
+  "File đã hết hạn": { en: "File expired" },
+  "File này đã bị gateway tự xóa khi hết hạn lưu (MUSE_MEDIA_TTL_HOURS). Bản gốc vẫn còn trong thread trên Muse.": {
+    en: "The gateway deleted this file when its retention ran out (MUSE_MEDIA_TTL_HOURS). The original is still in the Muse thread.",
+  },
   "Vừa xong": { en: "Just now" },
   "Dựa trên {n} request gần nhất": { en: "Based on the latest {n} requests" },
   "Theo tài khoản": { en: "By account" },

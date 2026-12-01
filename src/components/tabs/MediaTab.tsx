@@ -140,12 +140,29 @@ export function AudioArt({ task, playing = false, className = '' }: { task: Dash
   );
 }
 
+/** Shown where a result's file is gone: generated files expire after
+ *  MUSE_MEDIA_TTL_HOURS, and a broken <img> would print the whole prompt. */
+function ExpiredFile({ className = '' }: { className?: string }) {
+  const { t } = useT();
+  return (
+    <span
+      className={`med-thumb-empty med-expired ${className}`}
+      title={t('File này đã bị gateway tự xóa khi hết hạn lưu (MUSE_MEDIA_TTL_HOURS). Bản gốc vẫn còn trong thread trên Muse.')}
+    >
+      {t('File đã hết hạn')}
+    </span>
+  );
+}
+
 function AudioPlayer({ task }: { task: DashboardTask }) {
   const [playing, setPlaying] = useState(false);
+  const [missing, setMissing] = useState(false);
+  if (missing) return <ExpiredFile />;
   return (
     <div className="aud-player">
       <AudioArt task={task} playing={playing} />
       <audio
+        onError={() => setMissing(true)}
         src={localMediaUrl(task.url!)}
         className="aud-controls"
         controls
@@ -182,19 +199,23 @@ export function MediaPreview({
   className?: string;
   controls?: boolean;
 }) {
+  const [missing, setMissing] = useState(false);
   if (!task.url) return null;
   if (isAudio(task)) {
     return controls ? <AudioPlayer task={task} /> : <AudioArt task={task} className={className} />;
   }
+  if (missing) return <ExpiredFile />;
+  const onError = () => setMissing(true);
   if (!isVideo(task)) {
-    return <img src={localMediaUrl(task.url)} alt={task.prompt} className={className} loading="lazy" />;
+    return <img src={localMediaUrl(task.url)} alt={task.prompt} className={className} loading="lazy" onError={onError} />;
   }
   return controls ? (
-    <video src={localMediaUrl(task.url)} className={className} controls playsInline preload="metadata" />
+    <video src={localMediaUrl(task.url)} className={className} controls playsInline preload="metadata" onError={onError} />
   ) : (
     <video
       src={localMediaUrl(task.url)}
       className={className}
+      onError={onError}
       muted
       playsInline
       preload="metadata"

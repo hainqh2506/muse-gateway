@@ -18,7 +18,9 @@ export const MEDIA_DIR = dataPath('media');
 //                          once, disk stays near-empty)
 //   MUSE_MEDIA_GRACE_MIN   grace window after first serve (default 60 min)
 const FRAME_TTL_MS = 24 * 60 * 60 * 1000;                                   // upload temps: 1 day
-const MEDIA_TTL_MS = (Number(process.env.MUSE_MEDIA_TTL_HOURS) || 48) * 3600_000;
+// A week: the sweep runs on the next save, so after a quiet spell one new
+// render used to wipe everything older than two days at once.
+const MEDIA_TTL_MS = (Number(process.env.MUSE_MEDIA_TTL_HOURS) || 168) * 3600_000;
 const MAX_TOTAL_BYTES = (Number(process.env.MUSE_MEDIA_MAX_MB) || 1024) * 1024 * 1024;
 const EPHEMERAL = process.env.MUSE_MEDIA_EPHEMERAL === '1';
 const SERVE_GRACE_MS = (Number(process.env.MUSE_MEDIA_GRACE_MIN) || 60) * 60_000;

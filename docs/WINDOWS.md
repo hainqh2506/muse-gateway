@@ -66,5 +66,5 @@ Gateway tự tìm Chrome ở `C:\Program Files\Google\Chrome\...`. Nếu Chrome 
 
 - **Thêm tài khoản:** mỗi lần bấm "Thêm tài khoản", cửa sổ đăng nhập tự xoá cookie cũ trong profile `%TEMP%\muse-login-profile`. Không cần đổi tên thư mục nữa. Bạn tự nhập OTP khi đăng nhập.
 - **Dữ liệu nhạy cảm:** `MUSE_DATA_DIR\data\sessions.json` chứa phiên đăng nhập của các tài khoản Muse, và `keys.json` chứa API key. Không chia sẻ hay commit hai file này.
-- **File tự hết hạn:** ảnh, video, voice trong `data\media` tự xoá sau 48 giờ (`MUSE_MEDIA_TTL_HOURS`). Sau thời gian đó, `source_task` không còn ảnh của task cũ để gửi kèm.
+- **File tự hết hạn:** ảnh, video, voice trong `data\media` tự xoá sau 1 tuần (`MUSE_MEDIA_TTL_HOURS=168`). Sau thời gian đó, `source_task` không còn ảnh của task cũ để gửi kèm.
 - **Kiểm tra license:** gửi `{key, hwid}` tới `license.storetiki.online`, nhưng chỉ khi bạn đã nhập license key. Ở bản hiện tại license đang tắt, nên không gửi gì.
