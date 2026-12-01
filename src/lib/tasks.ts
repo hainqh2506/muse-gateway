@@ -66,7 +66,35 @@ interface TaskRecord {
     /** Reference files sent. They aren't kept, so such a task can't be
      *  rerun from the dashboard. */
     imageCount: number;
+    /** The task whose result this one edits (source_task). */
+    sourceTask?: string | null;
   };
+}
+
+/** What a source_task resolves to: where to continue and what to attach. */
+export interface SourceRefs {
+  model: string;
+  thread: string;
+  account: string;
+  /** data: URLs of the source task's output images, in its order. */
+  images: string[];
+}
+
+const IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+/** A result URL this gateway served (…/api/media/<file>) → its file on disk. */
+function localMediaFile(url: string): string | null {
+  const m = url.match(/\/api\/media\/([^/?#]+)/);
+  if (!m) return null;
+  const name = decodeURIComponent(m[1]);
+  if (name !== path.basename(name)) return null;
+  return path.join(MEDIA_DIR, name);
 }
 
 export interface TaskContext {
@@ -109,6 +137,7 @@ export function taskView(task: TaskRecord) {
     text: task.text,
     thread_url: task.threadUrl,
     account_id: task.accountId,
+    source_task: task.request?.sourceTask ?? null,
     error: task.error,
     webhook_status: task.webhookStatus,
   };
@@ -285,6 +314,32 @@ class TaskService {
     return task && (owner === 'open' || task.owner === owner) ? task : null;
   }
 
+  /** Resolve `source_task` for a new request: the earlier task must belong
+   *  to this caller, have finished well, and have reached a Muse thread.
+   *  Throws a message fit for a 400. */
+  sourceRefs(id: string, owner: string, index: number | null): SourceRefs {
+    const source = this.find(id, owner);
+    if (!source) throw new Error(`No task "${id}" for this API key.`);
+    if (source.status !== 'succeeded') throw new Error(`Task "${id}" is ${source.status}; only a succeeded task can be edited.`);
+    if (!source.threadUrl || !source.accountId) {
+      throw new Error(`Task "${id}" has no Muse conversation to continue.`);
+    }
+    const outputs = source.media.filter((m) => m.kind === 'image');
+    if (index !== null && index >= outputs.length) {
+      throw new Error(`Task "${id}" made ${outputs.length} image(s); \`source_index\` ${index} is out of range.`);
+    }
+    const images: string[] = [];
+    for (const out of index === null ? outputs : [outputs[index]]) {
+      const file = localMediaFile(out.url);
+      const mime = file ? IMAGE_MIME[path.extname(file).toLowerCase()] : undefined;
+      if (!file || !mime || !fs.existsSync(file)) {
+        throw new Error(`The image from task "${id}" is no longer stored on the gateway (generated files expire); send it in \`images\` instead.`);
+      }
+      images.push(`data:${mime};base64,${fs.readFileSync(file).toString('base64')}`);
+    }
+    return { model: source.model, thread: source.threadUrl, account: source.accountId, images };
+  }
+
   findByIdempotencyKey(key: string, owner: string): TaskRecord | null {
     for (const task of this.store().values()) {
       if (task.idempotencyKey === key && task.owner === owner) return task;
@@ -349,6 +404,7 @@ class TaskService {
         language: input.language,
         speed: input.speed,
         imageCount: images.length,
+        sourceTask: input.sourceTask,
       },
     };
     this.store().set(task.id, task);
@@ -388,6 +444,8 @@ class TaskService {
         newChat: true,
         thread: null,
         account: null,
+        sourceTask: null,
+        sourceIndex: null,
         idempotencyKey: null,
         webhookUrl: null,
         webhookSecret: null,

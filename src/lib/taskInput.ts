@@ -6,10 +6,13 @@ import { buildSpeechPrompt, parseSpeechOptions } from './speech';
 // be exercised without a browser.
 
 const MAX_PROMPT_CHARS = 20_000;
-const MAX_IMAGES = 16;
 const MAX_DURATION_SEC = 60;
 /** Muse makes up to this many images from one message. */
 export const MAX_IMAGES_PER_REQUEST = 4;
+/** Reference images one task may carry (source task's + the caller's). */
+export const MAX_TASK_IMAGES = 16;
+/** Placeholder model until the route copies the source task's. */
+export const SOURCE_MODEL = '';
 /** Muse's single-render length — longer asks must spell out the stitching. */
 const SEGMENT_SEC = 10;
 const RATIOS = new Set(['9:16', '16:9', '1:1', '4:3', '3:4']);
@@ -29,6 +32,11 @@ export interface TaskInput {
   newChat: boolean;
   thread: string | null;
   account: string | null;
+  /** Edit an earlier task's result: continue its Muse thread on its account
+   *  and attach its output image(s) as references. The route resolves it. */
+  sourceTask: string | null;
+  /** Which of the source task's images to attach (0-based); null = all. */
+  sourceIndex: number | null;
   idempotencyKey: string | null;
   webhookUrl: string | null;
   webhookSecret: string | null;
@@ -50,8 +58,8 @@ export function parseTaskInput(body: any): TaskInputResult {
   if (!Array.isArray(images) || images.some((image) => typeof image !== 'string' || !image)) {
     return { ok: false, message: '`images` must be an array of URLs or data: URLs.' };
   }
-  if (images.length > MAX_IMAGES) {
-    return { ok: false, message: `\`images\` is limited to ${MAX_IMAGES} items.` };
+  if (images.length > MAX_TASK_IMAGES) {
+    return { ok: false, message: `\`images\` is limited to ${MAX_TASK_IMAGES} items.` };
   }
   const duration = body.duration ?? body.duration_sec ?? null;
   if (
@@ -72,10 +80,20 @@ export function parseTaskInput(body: any): TaskInputResult {
   // their shorter text limit applies once the model's kind is known.
   const voiceFields = parseSpeechOptions(body);
   if (voiceFields.ok === false) return { ok: false, message: voiceFields.message };
+  const sourceTask = optionalString(body.source_task);
+  const sourceIndex = body.source_index ?? null;
+  if (sourceIndex !== null && (!sourceTask || typeof sourceIndex !== 'number' || !Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= MAX_IMAGES_PER_REQUEST)) {
+    return { ok: false, message: `\`source_index\` needs \`source_task\` and must be a whole number from 0 to ${MAX_IMAGES_PER_REQUEST - 1}.` };
+  }
+  if (sourceTask && (optionalString(body.thread) || optionalString(body.account))) {
+    return { ok: false, message: '`source_task` already picks the thread and account — leave out `thread` and `account`.' };
+  }
   return {
     ok: true,
     input: {
-      model: optionalString(body.model) ?? 'muse-video',
+      // With source_task an absent model means "the source task's model";
+      // the route fills it in once the source is found.
+      model: optionalString(body.model) ?? (sourceTask ? SOURCE_MODEL : 'muse-video'),
       prompt,
       images,
       durationSec: duration === null ? null : Math.round(duration),
@@ -84,9 +102,11 @@ export function parseTaskInput(body: any): TaskInputResult {
       voice: voiceFields.voice,
       language: voiceFields.language,
       speed: voiceFields.speed,
-      newChat: body.new_chat !== false,
+      newChat: sourceTask ? false : body.new_chat !== false,
       thread: optionalString(body.thread),
       account: optionalString(body.account),
+      sourceTask,
+      sourceIndex,
       idempotencyKey: optionalString(body.idempotency_key),
       webhookUrl: optionalString(body.webhook_url),
       webhookSecret: optionalString(body.webhook_secret),

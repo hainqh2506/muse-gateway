@@ -183,6 +183,8 @@ The gateway answers `202` right away with a task whose `status` is `running`.
 | `idempotency_key` | no | Sending the same key again returns the existing task |
 | `new_chat` | no | Default `true`. Set `false` to continue the current conversation |
 | `thread`, `account` | no | Continue a Muse thread; pass both, from an earlier result |
+| `source_task` | no | Edit an earlier task's result: continues its thread on its account and attaches its output image(s) as references, ahead of `images`. `model` defaults to that task's. Don't combine with `thread`/`account` |
+| `source_index` | no | With `source_task`, attach only this image (0-based) of a multi-image result |
 
 A URL that can't be loaded fails the request with `400`, so a job never runs without the reference you sent.
 

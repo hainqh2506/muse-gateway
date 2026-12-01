@@ -347,3 +347,24 @@ test('usage media sums entries, old ones without counters as zero', () => {
     imagesIn: 1, imagesOut: 2, videosOut: 1, videoSec: 12, audioOut: 0,
   });
 });
+
+test('source_task continues the source and defaults its model', () => {
+  const parsed = parseTaskInput({ prompt: 'same hero, sitting', source_task: 'task_abc' });
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.input.sourceTask, 'task_abc');
+  assert.equal(parsed.input.sourceIndex, null);
+  assert.equal(parsed.input.newChat, false);
+  assert.equal(parsed.input.model, '');
+  const picked = parseTaskInput({ prompt: 'x', source_task: 'task_abc', source_index: 2, model: 'muse-image' });
+  assert.equal(picked.ok && picked.input.sourceIndex, 2);
+  assert.equal(picked.ok && picked.input.model, 'muse-image');
+});
+
+test('source_task rejects conflicting or stray fields', () => {
+  assert.equal(parseTaskInput({ prompt: 'x', source_task: 't', thread: 'https://muse.ai/thread/1' }).ok, false);
+  assert.equal(parseTaskInput({ prompt: 'x', source_task: 't', account: 'session_1' }).ok, false);
+  assert.equal(parseTaskInput({ prompt: 'x', source_index: 0 }).ok, false);
+  assert.equal(parseTaskInput({ prompt: 'x', source_task: 't', source_index: 4 }).ok, false);
+  assert.equal(parseTaskInput({ prompt: 'x', source_task: 't', source_index: 1.5 }).ok, false);
+});

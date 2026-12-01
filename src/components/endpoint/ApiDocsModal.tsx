@@ -112,18 +112,17 @@ curl ${base}/tasks \\
   -H "Content-Type: application/json"${auth} \\
   -d '{ "model": "muse-image", "prompt": "Red sneaker on white", "idempotency_key": "sneaker-001" }'
 
-# 2) Continue a result in the same Muse chat (edit it, extend it).
-#    Take thread_url and account_id from the finished task:
+# 2) Edit a result: source_task continues that task's Muse chat on the
+#    same account and attaches its image(s), so the subject stays the same.
 curl ${base}/tasks \\
   -H "Content-Type: application/json"${auth} \\
   -d '{
-    "model": "muse-image",
-    "prompt": "Same sneaker, now on a wooden floor",
-    "new_chat": false,
-    "thread": "https://muse.ai/thread/...",
-    "account": "session_..."
+    "source_task": "task_3f9c...",
+    "prompt": "Same sneaker, now on a wooden floor"
   }'
-# A thread only exists on the account that created it, so pass both.`,
+# source_index picks one image of a 4-image result (0-based). Without
+# attaching, pass "new_chat": false with the task's thread_url and
+# account_id as "thread" and "account" — a thread lives on one account.`,
     python: `import time
 import requests
 

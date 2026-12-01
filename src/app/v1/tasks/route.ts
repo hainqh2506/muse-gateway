@@ -5,8 +5,8 @@ import { assertDialableUrl, ImageRefError, loadImageRefs } from '@/lib/imageRefs
 import { musePool } from '@/lib/musePool';
 import { publicOrigin } from '@/lib/requestOrigin';
 import { MAX_SPEECH_TASK_CHARS, speechTextError } from '@/lib/speech';
-import { parseTaskInput } from '@/lib/taskInput';
-import { taskService, taskView } from '@/lib/tasks';
+import { MAX_TASK_IMAGES, parseTaskInput, SOURCE_MODEL } from '@/lib/taskInput';
+import { type SourceRefs, taskService, taskView } from '@/lib/tasks';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -32,6 +32,22 @@ export async function POST(req: NextRequest) {
   const parsed = parseTaskInput(body);
   if (parsed.ok === false) return invalid(parsed.message);
   const { input } = parsed;
+  // source_task: edit an earlier result — same thread and account, its
+  // image(s) attached ahead of the caller's own references.
+  let source: SourceRefs | null = null;
+  if (input.sourceTask) {
+    try {
+      source = taskService.sourceRefs(input.sourceTask, caller.keyName, input.sourceIndex);
+    } catch (error: any) {
+      return invalid(error?.message || 'Invalid `source_task`.');
+    }
+    if (input.model === SOURCE_MODEL) input.model = source.model;
+    input.thread = source.thread;
+    input.account = source.account;
+    if (source.images.length + input.images.length > MAX_TASK_IMAGES) {
+      return invalid(`\`source_task\` adds ${source.images.length} image(s); with \`images\` the total is limited to ${MAX_TASK_IMAGES}.`);
+    }
+  }
   if (musePool.kindOf(input.model) === 'audio') {
     const tooLong = speechTextError(input.prompt, 'prompt', MAX_SPEECH_TASK_CHARS);
     if (tooLong) return invalid(tooLong);
@@ -51,7 +67,7 @@ export async function POST(req: NextRequest) {
   let images: string[];
   try {
     if (input.webhookUrl) await assertDialableUrl(input.webhookUrl, !caller.remote);
-    images = await loadImageRefs(input.images, !caller.remote);
+    images = [...(source?.images ?? []), ...(await loadImageRefs(input.images, !caller.remote))];
   } catch (error) {
     if (error instanceof ImageRefError) return invalid(error.message);
     throw error;
