@@ -3,6 +3,7 @@ import path from 'path';
 import { NextResponse } from 'next/server';
 import { musePool, type UsageEntry } from '@/lib/musePool';
 import { dataPath } from '@/lib/dataDir';
+import { sumMediaUsage } from '@/lib/usageMedia';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -54,13 +55,18 @@ export async function GET(req: Request) {
         e.ms ?? '',
         e.promptChars ?? '',
         e.replyChars ?? '',
+        e.imagesIn ?? 0,
+        e.imagesOut ?? 0,
+        e.videosOut ?? 0,
+        e.videoSec ?? 0,
+        e.audioOut ?? 0,
         (e.error || '').replace(/\s+/g, ' ').slice(0, 200),
       ]
         .map(esc)
         .join(',')
     );
     const csv = [
-      'time,account,model,endpoint,key,client,status,ms,prompt_chars,reply_chars,error',
+      'time,account,model,endpoint,key,client,status,ms,prompt_chars,reply_chars,images_in,images_out,videos_out,video_sec,audio_out,error',
       ...rows,
     ].join('\n');
     return new NextResponse(csv, {
@@ -78,6 +84,8 @@ export async function GET(req: Request) {
     avgMs: 0,
     inputTokens: 0,
     outputTokens: 0,
+    // Reference images in, files out — over the range, from the usage log.
+    media: sumMediaUsage(history),
   };
   const byAccount = new Map<string, { name: string; requests: number; ok: number; ms: number }>();
   const byDay = new Map<string, { requests: number; ok: number }>();

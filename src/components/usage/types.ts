@@ -1,7 +1,9 @@
 // Shared types for the Muse Usage & Analytics tab (adapted from 9router's
 // /api/usage payload — leaner shape: no cached tokens, cost, SSE stream).
 
-export interface UsageEntry {
+import type { MediaUsage } from "@/lib/usageMedia";
+
+export interface UsageEntry extends MediaUsage {
   ts: number;
   accountId: string;
   accountName: string;
@@ -47,6 +49,8 @@ export interface UsageData {
     avgMs: number;
     inputTokens: number;
     outputTokens: number;
+    /** Absent from servers older than the media counters. */
+    media?: Required<MediaUsage>;
   };
   accounts: UsageAccount[];
   days: UsageDay[];

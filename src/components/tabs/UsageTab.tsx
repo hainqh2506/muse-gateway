@@ -14,6 +14,7 @@ import { HeaderSlot } from "@/components/HeaderSlot";
 import { useT } from "@/lib/i18n";
 import { maskName } from "@/lib/mask";
 import { estInputTokens, estOutputTokens, fmt, type UsageData, type UsageEntry } from "@/components/usage/types";
+import type { MediaUsage } from "@/lib/usageMedia";
 
 const RANGES = [
   { value: "today", label: "Hôm nay" },
@@ -39,6 +40,22 @@ interface Row {
   lastUsed: number;
   inTok: number;
   outTok: number;
+  imagesIn: number;
+  imagesOut: number;
+  videosOut: number;
+  videoSec: number;
+  audioOut: number;
+}
+
+// "8 ảnh · 1 video (30s) · 2 giọng" — only the kinds that occurred.
+function mediaParts(m: MediaUsage, t: (k: string, v?: Record<string, string | number>) => string): string[] {
+  const parts: string[] = [];
+  if (m.imagesOut) parts.push(t("{n} ảnh", { n: fmt(m.imagesOut) }));
+  if (m.videosOut) {
+    parts.push(m.videoSec ? t("{n} video ({sec}s)", { n: fmt(m.videosOut), sec: fmt(m.videoSec) }) : t("{n} video", { n: fmt(m.videosOut) }));
+  }
+  if (m.audioOut) parts.push(t("{n} giọng", { n: fmt(m.audioOut) }));
+  return parts;
 }
 
 // Compact counts for KPI values ("27.3k").
@@ -54,11 +71,19 @@ function groupRecent(recent: UsageEntry[], keyOf: (e: UsageEntry) => string): Ro
   const rows = new Map<string, Row>();
   for (const e of recent) {
     const k = keyOf(e);
-    const r = rows.get(k) || { key: k, requests: 0, ok: 0, lastUsed: 0, inTok: 0, outTok: 0 };
+    const r = rows.get(k) || {
+      key: k, requests: 0, ok: 0, lastUsed: 0, inTok: 0, outTok: 0,
+      imagesIn: 0, imagesOut: 0, videosOut: 0, videoSec: 0, audioOut: 0,
+    };
     r.requests++;
     if (e.ok) r.ok++;
     r.inTok += estInputTokens(e);
     r.outTok += estOutputTokens(e);
+    r.imagesIn += e.imagesIn || 0;
+    r.imagesOut += e.imagesOut || 0;
+    r.videosOut += e.videosOut || 0;
+    r.videoSec += e.videoSec || 0;
+    r.audioOut += e.audioOut || 0;
     if (e.ts > r.lastUsed) r.lastUsed = e.ts;
     rows.set(k, r);
   }
@@ -135,7 +160,16 @@ export function UsageTab() {
         value: fmtCompact(totals.inputTokens + totals.outputTokens),
         sub: t("{in} vào · {out} ra", { in: fmtCompact(totals.inputTokens), out: fmtCompact(totals.outputTokens) }),
       },
-      { label: t("File đã tạo"), value: fmt(data.mediaFiles || 0), sub: t("ảnh, video, giọng nói đã lưu") },
+      totals.media
+        ? {
+            label: t("Media"),
+            value: fmt(totals.media.imagesOut + totals.media.videosOut + totals.media.audioOut),
+            sub: [
+              ...mediaParts(totals.media, t),
+              t("{n} ảnh tham chiếu vào", { n: fmt(totals.media.imagesIn) }),
+            ].join(" · "),
+          }
+        : { label: t("File đã tạo"), value: fmt(data.mediaFiles || 0), sub: t("ảnh, video, giọng nói đã lưu") },
     ];
   }, [data, t]);
 
@@ -331,16 +365,18 @@ export function UsageTab() {
                 <th className="num">{t("Token vào")}</th>
                 <th className="num">{t("Token ra")}</th>
                 <th className="num">{t("Tổng token")}</th>
+                <th className="num" title={t("Ảnh tham chiếu gửi kèm prompt")}>{t("Ảnh vào")}</th>
+                <th>{t("Media ra")}</th>
               </tr>
             </thead>
             <tbody>
               {loading && !data ? (
                 <tr>
-                  <td colSpan={7}><div className="skeleton" style={{ height: 18 }} /></td>
+                  <td colSpan={9}><div className="skeleton" style={{ height: 18 }} /></td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="act-empty">{t("Chưa có request trong khoảng này")}</td>
+                  <td colSpan={9} className="act-empty">{t("Chưa có request trong khoảng này")}</td>
                 </tr>
               ) : (
                 rows.map((r) => {
@@ -356,6 +392,8 @@ export function UsageTab() {
                       <td className="num act-sub">{fmt(r.inTok)}</td>
                       <td className="num act-sub">{fmt(r.outTok)}</td>
                       <td className="num">{fmt(r.inTok + r.outTok)}</td>
+                      <td className="num act-sub">{fmt(r.imagesIn)}</td>
+                      <td className="act-sub">{mediaParts(r, t).join(" · ") || "—"}</td>
                     </tr>
                   );
                 })

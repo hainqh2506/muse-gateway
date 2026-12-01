@@ -15,6 +15,7 @@ import {
 import { baseKind, ratioFromSize, withMediaIntent } from './modelKind.ts';
 import { buildTaskPrompt, parseTaskInput, signWebhook } from './taskInput.ts';
 import { mp3DurationSec } from './mp3.ts';
+import { mediaUsage, sumMediaUsage } from './usageMedia.ts';
 import { MAX_SPEECH_TASK_CHARS, parseVoiceCommand, speechOf, buildSpeechPrompt, museSpeed, museVoice, parseSpeechOptions, speechTextError } from './speech.ts';
 
 test('requested length reads the number after "video"', () => {
@@ -318,4 +319,31 @@ test('chat /voice options sit in brackets before the text', () => {
   assert.equal((parseVoiceCommand('Nam đi học 2x mỗi tuần') as any).voice, null);
   assert.equal(parseVoiceCommand('[9x] hi').ok, false);
   assert.deepEqual(parseVoiceCommand('[nam]'), { ok: true, text: '', voice: 'Helio', speed: null });
+});
+
+test('usage counts reference images in and media out by kind', () => {
+  assert.deepEqual(
+    mediaUsage(2, {
+      media: [],
+      mediaInfo: [
+        { url: '/api/media/a.webp', kind: 'image', duration_sec: null },
+        { url: '/api/media/b.webp', kind: 'image', duration_sec: null },
+        { url: '/api/media/c.mp4', kind: 'video', duration_sec: 29.6 },
+        { url: '/api/media/d.mp3', kind: 'audio', duration_sec: 4 },
+      ],
+    }),
+    { imagesIn: 2, imagesOut: 2, videosOut: 1, videoSec: 30, audioOut: 1 },
+  );
+});
+
+test('usage media falls back to file extensions and omits zeros', () => {
+  assert.deepEqual(mediaUsage(0, { media: ['/api/media/x.png', '/api/media/y.mp4'] }), { imagesOut: 1, videosOut: 1 });
+  assert.deepEqual(mediaUsage(0, { media: [] }), {});
+  assert.deepEqual(mediaUsage(3, undefined), { imagesIn: 3 });
+});
+
+test('usage media sums entries, old ones without counters as zero', () => {
+  assert.deepEqual(sumMediaUsage([{ imagesOut: 2, imagesIn: 1 }, {}, { videosOut: 1, videoSec: 12 }]), {
+    imagesIn: 1, imagesOut: 2, videosOut: 1, videoSec: 12, audioOut: 0,
+  });
 });

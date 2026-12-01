@@ -10,6 +10,7 @@ import './logBuffer';
 import type { Profile } from '@/types';
 import { baseKind, isModelKind, withMediaIntent, type ModelKind } from './modelKind';
 import type { ChatOptions, ChatResult, LaneStatus } from './museDriver';
+import { mediaUsage, type MediaUsage } from './usageMedia';
 
 // Pool of Muse accounts (one per saved cookie profile) with 9router-style
 // selection: strategy (fallback order / round-robin), per-account cooldown
@@ -71,7 +72,7 @@ interface PoolFile {
 }
 
 // Recent request log for the Usage page (in-memory, last 200).
-export interface UsageEntry {
+export interface UsageEntry extends MediaUsage {
   ts: number;
   accountId: string;
   accountName: string;
@@ -508,7 +509,7 @@ class MusePoolService {
       st.lastUsedAt = Date.now();
       st.lastError = '';
       this.setStats(pinned.id, st);
-      this.recordUsage(pinned.id, pinned.name, true, Date.now() - t0, opts.prompt, undefined, opts, result.text.length);
+      this.recordUsage(pinned.id, pinned.name, true, Date.now() - t0, opts.prompt, undefined, opts, result);
       museDriver.noteLaneOutcome(pinned.id, null);
       console.log(`[MusePool] "${pinned.name}" ok — ${Date.now() - t0}ms, reply ${result.text.length} chars${result.media?.length ? `, ${result.media.length} media` : ''}`);
       return result;
@@ -554,7 +555,7 @@ class MusePoolService {
         st.lastUsedAt = Date.now();
         st.lastError = '';
         this.setStats(acc.id, st);
-        this.recordUsage(acc.id, acc.name, true, Date.now() - t0, opts.prompt, undefined, opts, result.text.length);
+        this.recordUsage(acc.id, acc.name, true, Date.now() - t0, opts.prompt, undefined, opts, result);
         museDriver.noteLaneOutcome(acc.id, null);
         console.log(`[MusePool] "${acc.name}" ok — ${Date.now() - t0}ms, reply ${result.text.length} chars${result.media?.length ? `, ${result.media.length} media` : ''}`);
         return result;
@@ -624,7 +625,7 @@ class MusePoolService {
         st.lastUsedAt = Date.now();
         st.lastError = '';
         this.setStats(acc.id, st);
-        this.recordUsage(acc.id, acc.name, true, Date.now() - t0, opts.prompt, undefined, opts, result.text.length);
+        this.recordUsage(acc.id, acc.name, true, Date.now() - t0, opts.prompt, undefined, opts, result);
         museDriver.noteLaneOutcome(acc.id, null);
         return { result, acc };
       } catch (err: any) {
@@ -719,7 +720,7 @@ class MusePoolService {
     prompt: string,
     error?: string,
     opts?: ChatOptions,
-    replyChars?: number
+    result?: ChatResult
   ): void {
     const entry: UsageEntry = {
       ts: Date.now(),
@@ -734,7 +735,9 @@ class MusePoolService {
       keyName: opts?.keyName || undefined,
       endpoint: opts?.endpoint || undefined,
       promptChars: (prompt || '').length,
-      replyChars: replyChars ?? 0,
+      replyChars: result?.text.length ?? 0,
+      // Reference images count even on failure — they were sent.
+      ...mediaUsage(opts?.images?.length ?? 0, result),
     };
     this.usageLog.push(entry);
     if (this.usageLog.length > 200) {
