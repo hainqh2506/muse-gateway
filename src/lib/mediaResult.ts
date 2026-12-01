@@ -11,6 +11,11 @@ export interface MediaItem {
   kind?: MediaKind;
   /** Length read from the <video> element; absent until it has loaded. */
   durationSec?: number;
+  /** A generated image whose <img> is only the chat preview (498px): where
+   *  the full render lives — the card's presentation id, the image's index
+   *  in it and the size Muse declares. The driver opens Muse's image viewer
+   *  to load that version; `src` stays the preview as a fallback. */
+  full?: { card: string; index: number; width: number; height: number };
 }
 
 /** Structured media entry returned to API clients. */

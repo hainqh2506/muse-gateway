@@ -1695,7 +1695,26 @@ class MuseDriverService {
             else if (el instanceof HTMLImageElement) {
               if (el.closest('[data-hatch-video-wrapper]')) continue; // poster frame — video src already collected
               if (el.naturalWidth > 0 && el.naturalWidth < 48) continue;
-              pushUrl(el.currentSrc || el.src, name, 'image');
+              const src = el.currentSrc || el.src;
+              pushUrl(src, name, 'image');
+              // The card's <img> is a 498px preview; Muse's presentation data
+              // declares the full render (1600px) that its viewer loads.
+              const card = el.closest('[data-testid="hatch-chat-attachment-presentation-image"]');
+              const item = media.find((m) => m.src === src.trim());
+              if (card && item) {
+                const key = Object.keys(card).find((k) => k.startsWith('__reactFiber'));
+                let fiber = key ? (card as any)[key] : null;
+                let pres: any = null;
+                for (let i = 0; fiber && i < 12 && !pres; i++, fiber = fiber.return) {
+                  if (fiber.memoizedProps?.presentation?.kind === 'image') pres = fiber.memoizedProps.presentation;
+                }
+                const index = Array.from(card.querySelectorAll('img')).indexOf(el);
+                const decl = pres?.data?.images?.[index];
+                if (pres?.presentationId && decl?.width > el.naturalWidth) {
+                  (item as any).full = { card: pres.presentationId, index, width: decl.width, height: decl.height };
+                  if (!item.name && decl.path) item.name = String(decl.path).split('/').pop();
+                }
+              }
             } else {
               const a = el as HTMLAnchorElement;
               if (a.hasAttribute('download') || /\.(mp4|webm|mov|mkv|m3u8|png|jpe?g|webp|gif|mp3|wav|zip)(\?|#|$)/i.test(a.href)) {
@@ -1883,7 +1902,13 @@ class MuseDriverService {
         if (!/^https?:/i.test(m.src)) {
           if (signal?.aborted) break;
           try {
-            const saved = await this.saveBlobMedia(page, m);
+            let saved: { url: string; durationSec: number | null } | null = null;
+            if (m.full) {
+              const fullSrc = await this.openFullImage(page, m.full).catch(() => null);
+              if (fullSrc) saved = await this.saveBlobMedia(page, { ...m, src: fullSrc }).catch(() => null);
+              if (!saved) console.warn(`[MuseDriver] full-size image unavailable — keeping the ${m.full.width}px render's preview`);
+            }
+            saved ??= await this.saveBlobMedia(page, m);
             url = saved?.url ?? null;
             durationSec = durationSec ?? saved?.durationSec ?? null;
           } catch (e: any) {
@@ -1972,6 +1997,67 @@ class MuseDriverService {
     console.log('[MuseDriver] saved media:', fname, `(${(data.b64.length * 0.75 / 1024 / 1024).toFixed(1)}MB)`);
     // Videos get their length from the page; audio is measured from the file.
     return { url, durationSec: ext === '.mp3' ? mp3DurationSec(bytes) : null };
+  }
+
+  // A generated image's card shows a 498px preview; the full render only
+  // reaches the page when Muse's viewer opens. Click the preview, wait for an
+  // <img> at the declared size, close the viewer. Returns that image's blob:
+  // URL (fetchable inside this page), or null to keep the preview.
+  private async openFullImage(page: Page, full: NonNullable<MediaItem['full']>): Promise<string | null> {
+    const findCardImg = (pid: string, index: number) => {
+      for (const card of Array.from(document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-image"]'))) {
+        const key = Object.keys(card).find((k) => k.startsWith('__reactFiber'));
+        let fiber = key ? (card as any)[key] : null;
+        for (let i = 0; fiber && i < 12; i++, fiber = fiber.return) {
+          if (fiber.memoizedProps?.presentation?.presentationId === pid) {
+            return card.querySelectorAll('img')[index] ?? null;
+          }
+        }
+      }
+      return null;
+    };
+    const preview = await page.evaluateHandle(findCardImg, full.card, full.index);
+    const el = preview.asElement() as import('puppeteer-core').ElementHandle<Element> | null;
+    if (!el) { await preview.dispose(); return null; }
+    try {
+      await el.scrollIntoView().catch(() => {});
+      await el.click();
+      const found = await page
+        .waitForFunction(
+          (w: number, h: number) => {
+            const img = Array.from(document.images).find(
+              (i) => i.naturalWidth === w && i.naturalHeight === h && i.currentSrc.startsWith('blob:'),
+            );
+            return img ? img.currentSrc : false;
+          },
+          { timeout: 15000, polling: 250 },
+          full.width,
+          full.height,
+        )
+        .catch(() => null);
+      return found ? ((await found.jsonValue()) as string) : null;
+    } finally {
+      await el.dispose();
+      await this.closeImageViewer(page);
+    }
+  }
+
+  /** Leave Muse's image viewer so the lane's next prompt sees the chat. */
+  private async closeImageViewer(page: Page): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const open = await page
+        .evaluate(() => {
+          const dialog = document.querySelector('[role="dialog"]');
+          if (!dialog) return false;
+          const close = dialog.querySelector('button[aria-label="Close"]') as HTMLButtonElement | null;
+          close?.click();
+          return true;
+        })
+        .catch(() => false);
+      if (!open) return;
+      await page.keyboard.press('Escape').catch(() => {});
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
 
   // A voice card only loads its mp3 when played: press its Play button, wait
