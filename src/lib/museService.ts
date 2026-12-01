@@ -42,17 +42,24 @@ export function getBrowserExecutable(preferred: string = 'chrome'): BrowserExecu
   const programFiles = process.env['ProgramFiles'] || 'C:\\Program Files';
   const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
 
-  const chromePaths = [
+  // Linux: MUSE_BROWSER_PATH overrides; otherwise common install paths.
+  const envPath = process.env.MUSE_BROWSER_PATH;
+  if (envPath && safeFileExists(envPath)) {
+    return { type: envPath.includes('edge') ? 'edge' : 'chrome', path: envPath };
+  }
+  const isWin = process.platform === 'win32';
+
+  const chromePaths = isWin ? [
     path.join(programFiles, 'Google\\Chrome\\Application\\chrome.exe'),
     path.join(programFilesX86, 'Google\\Chrome\\Application\\chrome.exe'),
     path.join(localAppData, 'Google\\Chrome\\Application\\chrome.exe'),
-  ];
+  ] : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
 
-  const edgePaths = [
+  const edgePaths = isWin ? [
     path.join(programFilesX86, 'Microsoft\\Edge\\Application\\msedge.exe'),
     path.join(programFiles, 'Microsoft\\Edge\\Application\\msedge.exe'),
     path.join(localAppData, 'Microsoft\\Edge\\Application\\msedge.exe'),
-  ];
+  ] : ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'];
 
   if (preferred === 'edge') {
     for (const p of edgePaths) {
