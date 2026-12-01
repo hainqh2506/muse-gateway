@@ -21,7 +21,9 @@ const FRAME_TTL_MS = 24 * 60 * 60 * 1000;                                   // u
 // A week: the sweep runs on the next save, so after a quiet spell one new
 // render used to wipe everything older than two days at once.
 const MEDIA_TTL_MS = (Number(process.env.MUSE_MEDIA_TTL_HOURS) || 168) * 3600_000;
-const MAX_TOTAL_BYTES = (Number(process.env.MUSE_MEDIA_MAX_MB) || 1024) * 1024 * 1024;
+// 20GB: a week of renders, videos included (a 10s clip is 10–20MB), so the
+// size cap doesn't evict files before MUSE_MEDIA_TTL_HOURS does.
+const MAX_TOTAL_BYTES = (Number(process.env.MUSE_MEDIA_MAX_MB) || 20480) * 1024 * 1024;
 const EPHEMERAL = process.env.MUSE_MEDIA_EPHEMERAL === '1';
 const SERVE_GRACE_MS = (Number(process.env.MUSE_MEDIA_GRACE_MIN) || 60) * 60_000;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;                                   // re-scan at most hourly

@@ -405,7 +405,7 @@ test('env example matches code defaults', async () => {
     MUSE_MEDIA_TIMEOUT_MS: '900000',
     MUSE_LONG_RENDER_GRACE_MS: '300000',
     MUSE_MEDIA_TTL_HOURS: '168',
-    MUSE_MEDIA_MAX_MB: '1024',
+    MUSE_MEDIA_MAX_MB: '20480',
     MUSE_MEDIA_EPHEMERAL: '0',
     MUSE_MEDIA_GRACE_MIN: '60',
   });
