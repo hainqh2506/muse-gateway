@@ -20,6 +20,8 @@ export interface DashboardTask {
   finished_at: number | null;
   requested_duration_sec: number | null;
   url: string | null;
+  /** Every file the task delivered; an image task often has 2–4. `url` is only the first. */
+  media?: { url: string; kind?: string; duration_sec?: number | null }[];
   duration_sec: number | null;
   partial: boolean;
   error: string | null;
@@ -187,6 +189,33 @@ export function localMediaUrl(url: string): string {
   }
 }
 
+/** Every image an image task delivered (Muse often makes 2–4), in order; [] for video/voice. */
+export function imagesOf(task: Pick<DashboardTask, 'media' | 'url' | 'model' | 'kind'>): string[] {
+  if (!task.url || isVideo(task) || isAudio(task)) return [];
+  const urls = (task.media ?? [])
+    .filter((m) => m.url && (m.kind === 'image' || /\.(png|jpe?g|webp|gif|avif)(\?|$)/i.test(m.url)))
+    .map((m) => m.url);
+  return urls.length ? urls : [task.url];
+}
+
+/** Grid thumbnail for a task with several images: 2 side by side, 3–4 in a 2×2 grid. */
+function ImageCollage({ urls, alt }: { urls: string[]; alt: string }) {
+  const shown = urls.slice(0, 4);
+  return (
+    <span className={`med-collage n${shown.length}`}>
+      {shown.map((u) => (
+        <img
+          key={u}
+          src={localMediaUrl(u)}
+          alt={alt}
+          loading="lazy"
+          onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
+        />
+      ))}
+    </span>
+  );
+}
+
 /** Thumbnail for a finished task — the file itself, muted, so the grid
  *  shows what was made without opening anything. `controls` turns a video
  *  into a normal player (detail panel) instead of hover-to-play. */
@@ -247,6 +276,8 @@ export function MediaTab() {
   const [kind, setKind] = useState<Kind>('all');
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Which image of a multi-image task the detail panel shows.
+  const [shot, setShot] = useState<{ id: string; i: number } | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Selection mode: tiles toggle a checkbox instead of opening the detail.
@@ -431,6 +462,9 @@ export function MediaTab() {
   const filters = FILTERS.filter((f) => f !== 'cancelled' || counts.cancelled > 0 || filter === 'cancelled');
 
   const selected = visible.find((task) => task.id === selectedId) ?? visible[0] ?? null;
+  const selImages = selected ? imagesOf(selected) : [];
+  const selIndex = shot && selected && shot.id === selected.id ? Math.min(shot.i, selImages.length - 1) : 0;
+  const selUrl = selImages[selIndex] ?? selected?.url ?? null;
   // What "Download" takes: the picked items, else everything shown that has a file.
   const withFiles = visible.filter((task) => !!task.url);
   const pickedIds = visible.filter((task) => picked.has(task.id)).map((task) => task.id);
@@ -464,7 +498,8 @@ export function MediaTab() {
     if (task.status === 'running' || task.status === 'queued') return '…';
     if (isVideo(task)) return task.duration_sec ? `${Math.round(task.duration_sec)}s` : null;
     if (isAudio(task)) return task.duration_sec ? `${Math.round(task.duration_sec)}s` : task.url ? t('Giọng nói') : null;
-    return task.url ? t('Ảnh') : null;
+    const n = imagesOf(task).length;
+    return task.url ? (n > 1 ? `${t('Ảnh')} ×${n}` : t('Ảnh')) : null;
   };
 
   const placeholder = (task: DashboardTask) =>
@@ -476,9 +511,9 @@ export function MediaTab() {
           ? t('Cancelled')
           : isAudio(task) ? t('Giọng nói') : isVideo(task) ? t('Video') : t('Ảnh');
 
-  const copyLink = (task: DashboardTask) => {
-    if (!task.url) return;
-    copyText(new URL(task.url, window.location.origin).href, t('link file'));
+  const copyLink = (task: DashboardTask, url: string | null = task.url) => {
+    if (!url) return;
+    copyText(new URL(url, window.location.origin).href, t('link file'));
   };
 
   const cancelButton = (task: DashboardTask, small = true) => (
@@ -649,7 +684,9 @@ export function MediaTab() {
                         {picked.has(task.id) ? '✓' : ''}
                       </span>
                     )}
-                    {task.url ? (
+                    {imagesOf(task).length > 1 ? (
+                      <ImageCollage urls={imagesOf(task)} alt={task.prompt} />
+                    ) : task.url ? (
                       <MediaPreview task={task} className="med-thumb-media" />
                     ) : (
                       <span className="med-thumb-empty">{placeholder(task)}</span>
@@ -666,12 +703,30 @@ export function MediaTab() {
           {selected && (
             <aside className="med-detail" aria-label={t('Chi tiết')}>
               <div className={`med-detail-preview${isAudio(selected) && selected.url ? ' audio' : ''}`}>
-                {selected.url ? (
+                {selImages.length > 1 && selUrl ? (
+                  <img key={selUrl} src={localMediaUrl(selUrl)} alt={selected.prompt} className="med-detail-media" />
+                ) : selected.url ? (
                   <MediaPreview key={selected.id} task={selected} className="med-detail-media" controls />
                 ) : (
                   <span className="med-thumb-empty">{placeholder(selected)}</span>
                 )}
               </div>
+              {selImages.length > 1 && (
+                <div className="med-strip" role="group" aria-label={t('Ảnh')}>
+                  {selImages.map((u, i) => (
+                    <button
+                      key={u}
+                      type="button"
+                      className={`med-strip-item${i === selIndex ? ' on' : ''}`}
+                      aria-pressed={i === selIndex}
+                      aria-label={`${t('Ảnh')} ${i + 1}/${selImages.length}`}
+                      onClick={() => setShot({ id: selected.id, i })}
+                    >
+                      <img src={localMediaUrl(u)} alt="" loading="lazy" />
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="med-detail-body">
                 <div className="med-detail-status">
                   <span className={`acc2-pill ${tileStatus(selected).tone}`}>
@@ -708,10 +763,10 @@ export function MediaTab() {
                 </dl>
                 {selected.url && (
                   <div className="med-detail-actions">
-                    <a className="acc2-btn primary" href={localMediaUrl(selected.url)} target="_blank" rel="noreferrer">
+                    <a className="acc2-btn primary" href={localMediaUrl(selUrl ?? selected.url)} target="_blank" rel="noreferrer">
                       {t('Open file')}
                     </a>
-                    <button type="button" className="acc2-btn" onClick={() => copyLink(selected)}>
+                    <button type="button" className="acc2-btn" onClick={() => copyLink(selected, selUrl)}>
                       {t('Sao chép link')}
                     </button>
                   </div>
