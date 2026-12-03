@@ -201,19 +201,33 @@ export function imagesOf(task: Pick<DashboardTask, 'media' | 'url' | 'model' | '
 /** Grid thumbnail for a task with several images: 2 side by side, 3–4 in a 2×2 grid. */
 function ImageCollage({ urls, alt }: { urls: string[]; alt: string }) {
   const shown = urls.slice(0, 4);
+  const [gone, setGone] = useState<Set<string>>(() => new Set());
+  // Every file expired: one "File expired" for the tile, like a single image.
+  if (shown.every((u) => gone.has(u))) return <ExpiredFile />;
   return (
     <span className={`med-collage n${shown.length}`}>
-      {shown.map((u) => (
-        <img
-          key={u}
-          src={localMediaUrl(u)}
-          alt={alt}
-          loading="lazy"
-          onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
-        />
-      ))}
+      {shown.map((u) =>
+        gone.has(u) ? (
+          <span key={u} className="med-collage-gone" />
+        ) : (
+          <img
+            key={u}
+            src={localMediaUrl(u)}
+            alt={alt}
+            loading="lazy"
+            onError={() => setGone((prev) => new Set(prev).add(u))}
+          />
+        ),
+      )}
     </span>
   );
+}
+
+/** One image that turns into "File expired" when its file is gone. */
+function ImageOrExpired({ src, alt, className }: { src: string; alt: string; className?: string }) {
+  const [missing, setMissing] = useState(false);
+  if (missing) return <ExpiredFile />;
+  return <img src={localMediaUrl(src)} alt={alt} className={className} onError={() => setMissing(true)} />;
 }
 
 /** Thumbnail for a finished task — the file itself, muted, so the grid
@@ -704,7 +718,7 @@ export function MediaTab() {
             <aside className="med-detail" aria-label={t('Chi tiết')}>
               <div className={`med-detail-preview${isAudio(selected) && selected.url ? ' audio' : ''}`}>
                 {selImages.length > 1 && selUrl ? (
-                  <img key={selUrl} src={localMediaUrl(selUrl)} alt={selected.prompt} className="med-detail-media" />
+                  <ImageOrExpired key={selUrl} src={selUrl} alt={selected.prompt} className="med-detail-media" />
                 ) : selected.url ? (
                   <MediaPreview key={selected.id} task={selected} className="med-detail-media" controls />
                 ) : (
