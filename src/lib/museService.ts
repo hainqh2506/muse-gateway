@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import https from 'https';
+import tls from 'tls';
 import puppeteer from 'puppeteer-core';
 import { spawnSync } from 'child_process';
 import { readJsonFile, writeJsonAtomic } from './safeJson';
@@ -138,6 +139,30 @@ export function formatCookiesForPuppeteer(cookieMap: CookieMap): any[] {
   return cookies;
 }
 
+let caBundle: string[] | null | undefined;
+
+/** Node trusts only its own CA list, so behind an antivirus or company proxy
+ *  that re-signs HTTPS every check failed while Chrome worked. Trust the
+ *  system's certificates too, where this Node can read them. */
+function trustedCAs(): string[] | undefined {
+  if (caBundle === undefined) {
+    try {
+      const all = [...tls.getCACertificates('default'), ...tls.getCACertificates('system')];
+      caBundle = all.length ? all : null;
+    } catch {
+      caBundle = null;
+    }
+  }
+  return caBundle ?? undefined;
+}
+
+/** The check itself failed (offline, timeout, Muse busy or down), so it says
+ *  nothing about the login. Only a real refusal means the session is dead. */
+export function sessionUnverified(res: Pick<SessionTestResult, 'valid' | 'status'>): boolean {
+  const status = res.status ?? 0;
+  return !res.valid && (status === 0 || status === 408 || status === 429 || status >= 500);
+}
+
 // Test session online
 export function testSessionOnline(cookieHeader: string): Promise<SessionTestResult> {
   return new Promise((resolve) => {
@@ -145,6 +170,7 @@ export function testSessionOnline(cookieHeader: string): Promise<SessionTestResu
       hostname: 'muse.ai',
       path: '/api/session',
       method: 'GET',
+      ca: trustedCAs(),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
         'Cookie': cookieHeader,

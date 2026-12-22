@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { readJsonFile, writeJsonAtomic } from './safeJson';
 import { dataPath } from './dataDir';
-import { getSavedSessions, testSessionOnline, updateSessionTest } from './museService';
+import { getSavedSessions, sessionUnverified, testSessionOnline, updateSessionTest } from './museService';
 import { museDriver } from './museDriver';
 import { settingsService } from './settings';
 import './logBuffer';
@@ -165,6 +165,8 @@ class MusePoolService {
           this.resetAccount(s.id);
           updateSessionTest(s.id, true);
           console.log(`[MusePool] auto-heal: "${s.name}" sống lại — trả về pool`);
+        } else if (sessionUnverified(res)) {
+          console.log(`[MusePool] auto-heal: "${s.name}" chưa kiểm được (${res.message}) — giữ nguyên trạng thái`);
         } else {
           updateSessionTest(s.id, false);
           if (st.cooldownReason !== 'auth') {
@@ -696,6 +698,10 @@ class MusePoolService {
       const res = await testSessionOnline(acc.cookies);
       if (res.valid) {
         console.log(`[MusePool] "${acc.name}" lỗi giống hết đăng nhập nhưng session vẫn sống — giữ trong pool`);
+        return;
+      }
+      if (sessionUnverified(res)) {
+        console.log(`[MusePool] "${acc.name}" chưa kiểm được session (${res.message}) — giữ trong pool`);
         return;
       }
       const st = this.statsFor(acc.id);

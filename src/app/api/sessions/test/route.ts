@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSavedSessions, testSessionOnline, updateSessionTest } from '@/lib/museService';
+import { getSavedSessions, sessionUnverified, testSessionOnline, updateSessionTest } from '@/lib/museService';
 
 // Liveness check for a SAVED session — loads cookies by id, pings muse.ai,
 // and persists the result (lastTested/lastStatus) onto the profile so the
@@ -13,14 +13,16 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await testSessionOnline(session.cookies);
-    updateSessionTest(session.id, !!result.valid);
+    // No answer is not a dead login: leave the saved status alone.
+    const unverified = sessionUnverified(result);
+    if (!unverified) updateSessionTest(session.id, !!result.valid);
     return NextResponse.json({
       id: session.id,
       valid: !!result.valid,
       message: result.message,
       vm_state: result.data?.vm_state,
-      lastTested: new Date().toISOString(),
-      lastStatus: result.valid ? 'valid' : 'invalid',
+      lastTested: unverified ? session.lastTested ?? null : new Date().toISOString(),
+      lastStatus: unverified ? session.lastStatus ?? null : result.valid ? 'valid' : 'invalid',
     });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Bad request' }, { status: 400 });
