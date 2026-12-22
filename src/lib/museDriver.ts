@@ -389,7 +389,15 @@ class MuseDriverService {
       // pool classifies as auth (it then confirms and marks the account DEAD
       // for re-login) — reported as a timeout, it was retried forever.
       const loggedOut = await page
-        .evaluate(() => /log in or create an account|đăng nhập|continue with meta|meta account/i.test(document.body?.innerText?.slice(0, 3000) || ''))
+        .evaluate(
+          () =>
+            // The landing page of Dec 2026 lists saved accounts under
+            // "Log into Muse"; its test ids are steadier than the wording.
+            !!document.querySelector('[data-testid^="native-auth"]') ||
+            /log in or create an account|log into muse|use another account|đăng nhập|continue with meta|meta account/i.test(
+              document.body?.innerText?.slice(0, 3000) || ''
+            )
+        )
         .catch(() => false);
       if (loggedOut) {
         await page.close().catch(() => {});
