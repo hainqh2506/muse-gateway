@@ -13,7 +13,7 @@ import {
   withOrigin,
 } from './mediaResult.ts';
 import { baseKind, ratioFromSize, withMediaIntent } from './modelKind.ts';
-import { buildTaskPrompt, parseTaskInput, signWebhook } from './taskInput.ts';
+import { buildTaskPrompt, parseRedoInput, parseTaskInput, signWebhook } from './taskInput.ts';
 import { normalizeProxyUrl } from './proxyFetch.ts';
 import { buildLlmsTxt, buildSkillMd } from './agentSkill.ts';
 import { isRetryableTaskError, pickNextFairTask } from './taskQueue.ts';
@@ -525,6 +525,12 @@ test('agent skill and llms.txt render origin and combos cleanly', () => {
   assert.match(llms, /https:\/\/pool\.example\.com\/SKILL\.md/);
   assert.match(llms, /\/v1\/uploads/);
   assert.match(llms, /\/v1\/status/);
+  // Ví dụ JSON về nhiều cảnh trong tài liệu phải là request gateway nhận thật.
+  const examples = [...md.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => JSON.parse(m[1]));
+  const film = parseTaskInput(examples.find((e) => e.scenes));
+  assert.equal(film.ok && film.input.scenes?.length, 3);
+  assert.equal(parseRedoInput(examples.find((e) => e.redo_scene)).ok, true);
+  assert.match(llms, /redo_scene/);
 });
 
 test('fair queue alternates between owners and honors per-key maxConcurrent', () => {

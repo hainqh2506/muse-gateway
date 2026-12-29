@@ -51,12 +51,22 @@ Tài liệu này tóm tắt toàn bộ các nâng cấp đã thực hiện trên
 - Route công khai động `GET /SKILL.md` và `GET /llms.txt` ([src/lib/agentSkill.ts](src/lib/agentSkill.ts)), tự gắn đúng Base URL hiện tại và danh sách combo.
 - Card **Tích hợp bằng AI agent** (nút **Chép cho agent**, **Tải SKILL.md**, **llms.txt**) và nút **+ Key chỉ gen video** (tự giới hạn key chỉ gọi `muse-video`) trên trang Endpoint/Connect.
 
+### E. Video nhiều cảnh (`scenes`)
+`POST /v1/tasks` nhận `scenes` (1–8 cảnh, mỗi cảnh 4–15 giây), tạo lần lượt từng cảnh rồi ghép thành một mp4 liền mạch. Hợp đồng API và ví dụ nằm trong `GET /SKILL.md`; phần dưới dành cho người vận hành và sửa mã.
+- **Mã nguồn:** [src/lib/taskInput.ts](src/lib/taskInput.ts) đọc và kiểm request; [src/lib/sceneRunner.ts](src/lib/sceneRunner.ts) chạy từng cảnh, thử lại, làm lại, chạy tiếp; [src/lib/videoStitch.ts](src/lib/videoStitch.ts) gọi ffmpeg, đo chỗ nối và ghép; test ở [src/lib/scenes.test.ts](src/lib/scenes.test.ts) (Muse giả, ffmpeg thật).
+- **Cách nối:** chọn khung nét nhất trong 0,5 giây cuối, cắt cảnh đúng tại đó, gửi khung đó làm khung đầu cảnh sau. Clip về thì đo độ giống (SSIM đã bù sáng), bỏ khung trùng, chỉnh màu nhẹ nếu lệch. Độ giống dưới `MUSE_SCENE_MATCH_MIN` (mặc định 0,7) thì làm lại cảnh đúng một lần, vẫn lệch thì chuyển cảnh mờ và ghi `join.kind: "dissolve"`.
+- **Khung hình đích** lấy theo cảnh đầu tiên xong; clip khác tỷ lệ bị cắt mép và có `note`. Tiếng trộn ở 48 kHz theo mốc khung hình nên không trôi dần; cảnh không có tiếng thì chèn im lặng.
+- **Hàng đợi:** cả video chiếm một chỗ. Trạng thái từng cảnh nằm trong `tasks.json`, ảnh đầu vào ở `<MUSE_DATA_DIR>/data/scenes/<task>/`, nên gateway khởi động lại là tự làm tiếp từ cảnh dở (tối đa 5 lần khởi động lại cho một video). Clip của video chưa ghép xong không bị lượt dọn file đụng tới. Ảnh đầu vào giữ tới `MUSE_MEDIA_TTL_HOURS` sau khi xong để còn làm lại được từng cảnh.
+- **Tải máy:** lúc ghép dùng ffmpeg tối đa 4 luồng.
+- **Chưa kiểm với Muse thật** (mới thử bằng Muse giả và clip có sẵn): Muse có bám khung đầu không, ngưỡng 0,7 có hợp không, có tuân lời dặn không nhạc nền không. Theo dõi `join` của vài video đầu; dòng log `[Scenes] … không theo khung đầu (…)` cho biết độ giống đo được.
+
 ---
 
 ## 2. Quy trình Deploy trên Máy Phụ (Linux 24/7)
 
 ### Yêu cầu môi trường trên máy phụ
 - Ubuntu/Debian Linux, **Node.js >= 20.9**, **Google Chrome** (hoặc Chromium), **Tailscale** (khuyên dùng để các máy nội bộ gọi vào ổn định) hoặc `cloudflared`.
+- Muốn dùng `scenes`: **ffmpeg** và **ffprobe** có `libx264`, `aac` (gói `ffmpeg` của Ubuntu/Debian là đủ). Service không thấy lệnh thì đặt `MUSE_FFMPEG_PATH`, `MUSE_FFPROBE_PATH`. Thiếu thì chỉ request có `scenes` bị từ chối (`501`), việc khác chạy bình thường.
 
 ### Bước 1 — Clone repo và cài đặt
 ```bash
@@ -138,26 +148,5 @@ systemctl --user status muse-gateway
 
 ## 3. Đề xuất cải tiến tiếp theo (giao Claude Code triển khai khi cần)
 
-1. **Multi-scene Video Chaining (`scenes` + `ffmpeg` last-frame bridging):**
-   - **Mục tiêu:** Tạo video dài (20–60s+) gồm nhiều cảnh nhỏ liền mạch theo kịch bản, không bị phụ thuộc việc Muse tự nối (hay bị `partial: true`).
-   - **API contract đề xuất (`POST /v1/tasks`):**
-     ```json
-     {
-       "model": "muse-video",
-       "aspect_ratio": "9:16",
-       "reference_images": [{ "url": "...", "name": "nhanvat" }],
-       "scenes": [
-         { "prompt": "Cảnh 1: ...", "duration": 8 },
-         { "prompt": "Cảnh 2: ...", "duration": 8 },
-         { "prompt": "Cảnh 3: ...", "duration": 8 }
-       ]
-     }
-     ```
-   - **Luồng xử lý phía gateway:**
-     1. Chạy tuần tự từng cảnh trên cùng task (có thể tận dụng `musePool` + `auto-retry` cho từng cảnh lẻ nếu 1 cảnh bị lỗi, không phải làm lại từ đầu).
-     2. Sau khi Cảnh $i$ xong (`mp4`), dùng `ffmpeg -sseof -0.1 -i clip_i.mp4 -frames:v 1 -q:v 2 last_frame.jpg` trích khung hình cuối cùng làm ảnh cầu nối.
-     3. Gửi Cảnh $i+1$ kèm `last_frame.jpg` (`first_frame: true`) + giữ `reference_images` nhân vật gốc (nếu có) để nối tiếp mượt mà.
-     4. Sau khi đủ các cảnh, ghép tất cả bằng `ffmpeg` (re-encode đồng bộ codec/fps/audio hoặc `concat` filter) thành 1 file `.mp4` duy nhất lưu vào `MEDIA_DIR`, cập nhật `media` và `duration_sec` tổng.
-     5. Cập nhật `SKILL.md` và unit test trong `src/lib/gateway.test.ts`.
-2. **Proxy Pool đa IP + Auto-failover:** Cho nhập nhiều HTTP proxy US, tự chia đều 3–4 acc/IP, tự ping sức khỏe định kỳ và tự chuyển acc sang IP dự phòng khi 1 IP chết.
-3. **Cảnh báo Telegram / Webhook khi pool cạn acc LIVE:** Gửi thông báo khi số acc `ready` giảm dưới ngưỡng (ví dụ < 3 acc) để kịp bổ sung lô `.txt` mới vào `batches/`.
+1. **Proxy Pool đa IP + Auto-failover:** Cho nhập nhiều HTTP proxy US, tự chia đều 3–4 acc/IP, tự ping sức khỏe định kỳ và tự chuyển acc sang IP dự phòng khi 1 IP chết.
+2. **Cảnh báo Telegram / Webhook khi pool cạn acc LIVE:** Gửi thông báo khi số acc `ready` giảm dưới ngưỡng (ví dụ < 3 acc) để kịp bổ sung lô `.txt` mới vào `batches/`.
