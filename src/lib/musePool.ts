@@ -8,6 +8,7 @@ import { museDriver } from './museDriver';
 import { effectiveProxy, settingsService } from './settings';
 import './logBuffer';
 import type { Profile } from '@/types';
+import { isMediaFetchError } from './mediaResult';
 import { baseKind, isModelKind, withMediaIntent, type ModelKind } from './modelKind';
 import type { ChatOptions, ChatResult, LaneStatus } from './museDriver';
 import { mediaUsage, type MediaUsage } from './usageMedia';
@@ -571,6 +572,8 @@ class MusePoolService {
         if (opts.signal?.aborted) throw err; // client gone — don't burn accounts
 
         this.applyFailure(acc, err, t0, opts);
+        // Muse đã làm xong, chỉ chưa lấy được file: đổi tài khoản là làm lại từ đầu.
+        if (isMediaFetchError(err)) throw err;
         // A browser-side failure gets one more go (the driver opens a fresh
         // page) before the request moves to another account.
         // Browser-side failures happen before or around sending, so a second

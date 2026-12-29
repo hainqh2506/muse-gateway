@@ -61,7 +61,7 @@ export const readReply = (rawPrompt: string) => {
     // caller reads result.media.length, so EVERY field it touches
     // must exist or this early return 500s the whole request.
     if (cands.length === 0)
-      return { reply: '', failed: false, media: [], mediaDbg: [], rcFound: false };
+      return { reply: '', failed: false, waiting: false, media: [], mediaDbg: [], rcFound: false };
 
     const best = Math.max(...cands.map(lcaScore));
     const pool = cands
@@ -205,6 +205,8 @@ export const readReply = (rawPrompt: string) => {
   const lines: string[] = [];
   let stop = false;
   let busy = false;
+  // Dấu hiệu yếu hơn `busy`: Muse nói là đang làm, hoặc mới có bản xem trước.
+  let waiting = false;
   for (const chunk of chunks) {
     if (stop) break;
     for (const rawLine of String(chunk).split('\n')) {
@@ -229,6 +231,14 @@ export const readReply = (rawPrompt: string) => {
       lines.push(t.replace(/^(assistant|user) message:\s*/i, ''));
       if (lines.length >= 200) { stop = true; break; }
     }
+  }
+
+  if (
+    lines.slice(-3).some((line) =>
+      /đang (được )?(tạo|dựng|render|xử lý|ghép|kết xuất|hoàn thiện)|(sẽ|khi) (gửi|hiển thị|xuất hiện|xong|hoàn tất)|\b(generating|rendering|in progress|will appear|when it.s ready)\b/i.test(line)
+    )
+  ) {
+    waiting = true;
   }
 
   // Media attachments in the same post-bubble region: <video>,
@@ -324,7 +334,12 @@ export const readReply = (rawPrompt: string) => {
         cls: String(el.className).slice(0, 36),
       });
     }
-    if (!inReplyRegion(el) || !isMediaAttachment(el)) continue;
+    if (!inReplyRegion(el)) continue;
+    // Video to trong câu trả lời nhưng không mang dấu "file đính kèm" là bản xem
+    // trước hoặc một đoạn đang dựng: chưa phải kết quả, nhưng là dấu hiệu Muse
+    // còn làm. Ảnh động đại diện cũng không có dấu, nhưng nhỏ.
+    if (el instanceof HTMLVideoElement && !isMediaAttachment(el) && el.offsetWidth >= 160) waiting = true;
+    if (!isMediaAttachment(el)) continue;
     // A <video> with no duration is still rendering/loading.
     if (el instanceof HTMLVideoElement && !(el.duration > 0)) busy = true;
     if (attrSrc) {
@@ -424,10 +439,23 @@ export const readReply = (rawPrompt: string) => {
     if (el.closest('[data-slot="skeleton"]') && el.closest('[data-testid="hatch-chat-attachment-presentation-image"]')) pendingCards++;
     else busy = true;
   }
+  // Khung chờ của thẻ video (có khi không mang lớp nhấp nháy nào), và nút dừng
+  // thay cho nút gửi trong ô soạn tin: Muse còn đang làm.
+  for (const card of Array.from(document.querySelectorAll('[data-hatch-video-wrapper]'))) {
+    if (card.closest('[data-slot="skeleton"]') && inReplyRegion(card)) busy = true;
+  }
+  if (
+    Array.from(composerRoot?.querySelectorAll('button[aria-label]') ?? []).some((button) =>
+      /^(stop|dừng)\b/i.test(button.getAttribute('aria-label') || '')
+    )
+  ) {
+    busy = true;
+  }
   return {
     reply: lines.join('\n'),
     failed,
     busy,
+    waiting,
     pendingCards,
     media,
     mediaDbg,
@@ -443,27 +471,223 @@ export const readReply = (rawPrompt: string) => {
   };
 };
 
-/** Open a click-to-load video card and return the source it mounts. */
-export const openVideoCard = async (id: string, waitMs: number) => {
+/** Nguồn của các video đang có trên trang nhưng KHÔNG thuộc thẻ `id`
+ *  (ảnh động đại diện, video cũ) — không bao giờ là kết quả của thẻ đó. */
+export const otherVideoSources = (id: string) => {
+  const card = document.querySelector(`[data-hatch-video-wrapper][data-hatch-thread-media="${CSS.escape(id)}"]`);
+  return Array.from(document.querySelectorAll('video'))
+    .filter((v) => !card?.contains(v))
+    .map((v) => v.currentSrc || v.src || '')
+    .filter(Boolean);
+};
+
+/** Thẻ video `id` đang thế nào sau khi bấm: đã có nguồn chưa, có đang tải
+ *  không, cú bấm có tác dụng gì không. `skip` là các nguồn đã biết là sai. */
+export const videoCardState = (id: string, skip: string[], expectedSec: number | null) => {
   const card = document.querySelector<HTMLElement>(
     `[data-hatch-video-wrapper][data-hatch-thread-media="${CSS.escape(id)}"]`
   );
-  if (!card) return null;
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"], dialog[open]');
   const srcOf = (v: HTMLVideoElement) => v.currentSrc || v.src || '';
-  const before = new Set(Array.from(document.querySelectorAll('video')).map(srcOf).filter(Boolean));
-  card.click();
-  for (const end = Date.now() + waitMs; Date.now() < end; ) {
-    await new Promise((r) => setTimeout(r, 250));
-    const video = Array.from(document.querySelectorAll('video')).find(
-      (v) => /^(blob:|https?:)/i.test(srcOf(v)) && !before.has(srcOf(v))
-    );
-    if (!video) continue;
-    video.muted = true;
-    video.pause();
-    return {
-      src: srcOf(video),
-      durationSec: video.duration > 0 && Number.isFinite(video.duration) ? Math.round(video.duration * 10) / 10 : null,
-    };
+  const usable = (src: string) => /^(blob:|https?:)/i.test(src) && !skip.includes(src);
+  const secondsOf = (v: HTMLVideoElement) =>
+    v.duration > 0 && Number.isFinite(v.duration) ? Math.round(v.duration * 10) / 10 : null;
+  const near = (v: HTMLVideoElement) => !!card?.contains(v) || !!dialog?.contains(v);
+  const videos = Array.from(document.querySelectorAll('video'));
+  // Trong thẻ, rồi trong khung xem, rồi video mới mọc ở chỗ khác. Loại ảnh động
+  // đại diện (nhỏ) và video có độ dài khác hẳn số giây ghi trên thẻ.
+  const candidates = [
+    ...videos.filter((v) => card?.contains(v)),
+    ...videos.filter((v) => dialog?.contains(v) && !card?.contains(v)),
+    ...videos.filter((v) => !near(v) && !(v.offsetWidth > 0 && v.offsetWidth < 120)),
+  ].filter((v) => {
+    const seconds = secondsOf(v);
+    // Không loại video báo lỗi: bản Chromium thiếu bộ giải mã H.264 vẫn tải được bytes.
+    return usable(srcOf(v)) && !(expectedSec && seconds && Math.abs(seconds - expectedSec) > 2);
+  });
+  const found = candidates[0];
+  if (found) {
+    found.muted = true;
+    found.pause();
   }
-  return null;
+  const attr = card?.getAttribute('data-hatch-video-src') || card?.querySelector('[data-hatch-video-src]')?.getAttribute('data-hatch-video-src') || '';
+  const download = (window as any).__museDownload as string | undefined;
+  const src = download && usable(download) ? download : found ? srcOf(found) : usable(attr) ? attr : null;
+  const spinning = [card, dialog].some((el) => !!el?.querySelector('[role="progressbar"], [aria-busy="true"], .animate-spin'));
+  const pending = videos.some((v) => near(v) && !v.error && v.networkState === HTMLMediaElement.NETWORK_LOADING);
+  return {
+    found: !!card,
+    src,
+    durationSec: found && src === srcOf(found) ? secondsOf(found) : null,
+    loading: spinning || pending || card?.getAttribute('aria-busy') === 'true',
+    reacted: !!dialog || videos.some((v) => near(v)),
+    dialog: !!dialog,
+  };
+};
+
+/** Bấm vào thẻ theo một trong các cách; false khi không có gì để bấm. */
+export const clickVideoCard = (id: string, way: 'card' | 'play' | 'download') => {
+  const card = document.querySelector<HTMLElement>(
+    `[data-hatch-video-wrapper][data-hatch-thread-media="${CSS.escape(id)}"]`
+  );
+  if (!card) return false;
+  if (way === 'card') {
+    card.click();
+    return true;
+  }
+  const dialog = document.querySelector('[role="dialog"], dialog[open]');
+  // Nút của thẻ có khi nằm cạnh khung video chứ không nằm trong.
+  const shell = card.closest('[data-testid^="hatch-chat-attachment"]') ?? card;
+  const buttons = [dialog, shell].flatMap((el) =>
+    el ? Array.from(el.querySelectorAll<HTMLElement>('button, [role="button"], a[href]')) : []
+  );
+  const label = (el: HTMLElement) =>
+    `${el.getAttribute('aria-label') || ''} ${el.title || ''} ${el.textContent || ''}`.toLowerCase();
+  const isDownload = (el: HTMLElement) => el.hasAttribute('download') || /download|tải (về|xuống)|save|lưu/.test(label(el));
+  let target: HTMLElement | undefined;
+  if (way === 'play') {
+    target =
+      buttons.find((el) => /play|phát|xem/.test(label(el)) && !isDownload(el)) ??
+      buttons.find((el) => !(el instanceof HTMLAnchorElement) && !label(el).trim() && card.contains(el));
+  } else {
+    target = buttons.find(isDownload);
+    if (target instanceof HTMLAnchorElement && /^(blob:|https?:)/i.test(target.href)) {
+      (window as any).__museDownload = target.href;
+      return true;
+    }
+    if (target) {
+      // Nút tải về thường tạo một thẻ <a download> rồi tự bấm: chặn lại, lấy địa chỉ.
+      const w = window as any;
+      if (!w.__museDownloadHook) {
+        w.__museDownloadHook = true;
+        const click = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+          if (this.hasAttribute('download') || this.href.startsWith('blob:')) w.__museDownload = this.href;
+          else click.call(this);
+        };
+        const revoke = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = (url: string) => {
+          if (url !== w.__museDownload) revoke(url);
+        };
+      }
+    }
+  }
+  if (!target) return false;
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+  }
+  target.click();
+  return true;
+};
+
+/** Tải một địa chỉ ngay trong trang, theo từng khúc để biết còn chạy hay đứng. */
+export const startPageFetch = (url: string) => {
+  const stop = new AbortController();
+  const job: any = { state: 'loading', got: 0, mime: '', error: '', bytes: null, stop: () => stop.abort() };
+  (window as any).__museFetch?.stop();
+  (window as any).__museFetch = job;
+  void (async () => {
+    const res = await fetch(url, { signal: stop.signal });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    job.mime = (res.headers.get('content-type') || '').split(';')[0];
+    const reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      job.got += value.length;
+      if (job.got > 512 * 1024 * 1024) throw new Error('too large');
+    }
+    const bytes = new Uint8Array(job.got);
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(part, at);
+      at += part.length;
+    }
+    job.bytes = bytes;
+    job.state = job.got ? 'done' : 'error';
+  })().catch((e) => {
+    job.state = 'error';
+    job.error = String(e?.name || 'Error');
+  });
+};
+
+export const pageFetchProgress = () => {
+  const job = (window as any).__museFetch;
+  return job ? { state: job.state as string, got: job.got as number, mime: job.mime as string, error: job.error as string } : null;
+};
+
+export const readPageFetch = (from: number, size: number) => {
+  const part: Uint8Array = (window as any).__museFetch.bytes.subarray(from, from + size);
+  let text = '';
+  for (let i = 0; i < part.length; i += 0x8000) text += String.fromCharCode(...part.subarray(i, i + 0x8000));
+  return btoa(text);
+};
+
+export const endPageFetch = () => {
+  (window as any).__museFetch?.stop();
+  (window as any).__museFetch = null;
+};
+
+/**
+ * Trạng thái phần media của trang để tìm nguyên nhân khi lấy video hỏng. Chỉ
+ * giữ cấu trúc: chữ thay bằng độ dài, địa chỉ thay bằng loại, tên file và mã bị bỏ.
+ */
+export const mediaDiagnostics = () => {
+  const kindOf = (src: string) =>
+    !src ? 'none' : /^blob:/i.test(src) ? 'blob' : /^data:/i.test(src) ? 'data' : /^https?:/i.test(src) ? 'http' : 'other';
+  const UI_LABEL = /^(play|pause|stop|download|close|open|share|mute|unmute|expand|fullscreen|more|copy|retry|phát|tạm dừng|dừng|tải về|tải xuống|đóng|mở|chia sẻ|thêm)$/i;
+  const SAFE_NAMES = new Set(['class', 'role', 'type', 'hidden', 'disabled', 'controls', 'preload', 'muted', 'loop', 'autoplay', 'playsinline', 'tabindex', 'download']);
+  const SAFE_VALUE = /^(true|false|\d{1,4}|)$/;
+  const clean = (node: Node, depth: number): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const length = (node.textContent || '').trim().length;
+      return length ? `[chữ:${length}]` : '';
+    }
+    if (!(node instanceof Element)) return '';
+    const tag = node.tagName.toLowerCase();
+    if (['script', 'style', 'path', 'textarea', 'input'].includes(tag)) return `<${tag}/>`;
+    const attrs = Array.from(node.attributes).map(({ name, value }) => {
+      if (/^(src|href|poster|currentsrc|srcset)$/.test(name) || /-src$/.test(name)) return `${name}="${kindOf(value)}"`;
+      if (name === 'aria-label' || name === 'title') return `${name}="${UI_LABEL.test(value.trim()) ? value.trim() : `[chữ:${value.length}]`}"`;
+      if (name === 'download') return 'download';
+      // Địa chỉ ảnh nền có khi nằm ngay trong tên lớp.
+      if (name === 'class') return `class="${value.replace(/\S*(url\(|https?:|@\S+\.)\S*/gi, '[bỏ]').slice(0, 200)}"`;
+      if (SAFE_NAMES.has(name)) return `${name}="${value.slice(0, 40)}"`;
+      if (/^data-(testid|slot|state|status)$/.test(name) && /^[a-z][a-z-]{0,59}$/i.test(value)) return `${name}="${value}"`;
+      if (/^(data|aria)-/.test(name)) return SAFE_VALUE.test(value) ? `${name}="${value}"` : `${name}="[${value.length}]"`;
+      return name;
+    });
+    const inner = depth > 14 ? '…' : Array.from(node.childNodes).map((child) => clean(child, depth + 1)).join('');
+    return `<${[tag, ...attrs].join(' ')}>${inner}</${tag}>`;
+  };
+  const cards = Array.from(document.querySelectorAll('[data-hatch-video-wrapper], [data-testid^="hatch-chat-attachment"]'));
+  const dialog = document.querySelector('[role="dialog"], dialog[open]');
+  return {
+    page: location.pathname.replace(/\/thread\/(?!new\b).*/, '/thread/[mã]').slice(0, 40),
+    visibility: document.visibilityState,
+    videos: Array.from(document.querySelectorAll('video')).slice(0, 20).map((v) => ({
+      src: kindOf(v.currentSrc || v.src || ''),
+      readyState: v.readyState,
+      networkState: v.networkState,
+      error: v.error ? v.error.code : null,
+      durationSec: Number.isFinite(v.duration) ? Math.round(v.duration * 10) / 10 : null,
+      width: v.offsetWidth,
+      height: v.offsetHeight,
+      inCard: cards.some((card) => card.contains(v)),
+      inDialog: !!dialog?.contains(v),
+    })),
+    signs: {
+      spinners: document.querySelectorAll('[role="progressbar"], .animate-spin').length,
+      busy: document.querySelectorAll('[aria-busy="true"]').length,
+      skeletons: document.querySelectorAll('[data-slot="skeleton"]').length,
+      dialog: !!dialog,
+    },
+    cards: cards
+      .filter((card) => !cards.some((other) => other !== card && other.contains(card)))
+      .slice(-4)
+      .map((card) => clean(card.parentElement ?? card, 0).slice(0, 20_000)),
+    dialogHtml: dialog ? clean(dialog, 0).slice(0, 20_000) : null,
+  };
 };

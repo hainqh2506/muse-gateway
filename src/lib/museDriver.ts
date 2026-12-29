@@ -10,12 +10,16 @@ import { MEDIA_DIR, persistMediaFile } from './mediaStore';
 import { mp3DurationSec } from './mp3';
 import { dataPath } from './dataDir';
 import type { OpenAIModel, Profile } from '@/types';
-import { openVideoCard, readReply } from './driverPage';
+import { readReply } from './driverPage';
 import { pollDelayMs } from './pollPace';
+import { collectVideoCard, fetchPageFile, type PageFile, saveMediaReport, TIMING } from './videoCard';
 import { baseKind, type ModelKind } from './modelKind';
 import {
+  dropPreviews,
+  isMediaFetchError,
   isShortVideo,
   longestVideoSeconds,
+  MediaFetchError,
   type MediaInfo,
   type MediaItem,
   mediaKindOf,
@@ -91,6 +95,8 @@ const MAX_CMD_ROUNDS = 5;
 const RENDERS_PER_ACCOUNT = 2;
 const IMAGE_STALL_MS = 90000;
 const DEAD_CARD_MS = 20000;
+/** Chờ thêm sau lần tải lại trang cuối cùng, để danh sách tin kịp hiện. */
+const FINAL_LOOK_MS = 30000;
 
 /** Parallel pages (tabs) per saved account. Each lane drives its own Muse
  *  thread — Muse renders server-side per conversation, so one account can
@@ -541,7 +547,7 @@ class MuseDriverService {
         // follow-up prompts and must not re-send the bridge frame.
         const result = await this.sendAndAwaitReply(page, toSend, signal, (d) => {
           buffered += d;
-        }, round === 0 ? images : undefined, !!(resume && round === 0), requestedSec, outputKind !== 'chat', topUpFor || expectedImages, outputKind === 'video');
+        }, round === 0 ? images : undefined, !!(resume && round === 0), requestedSec, outputKind !== 'chat', topUpFor || expectedImages, outputKind === 'video', durationSec);
 
         if (topUpFor) {
           // Keep the first round's caption as the reply; only add pictures.
@@ -607,6 +613,7 @@ class MuseDriverService {
       }
       return makeResult();
     } catch (err) {
+      if (isMediaFetchError(err)) err.accountId = session.id;
       console.error('[MuseDriver] Chat error:', err);
       await this.dropLane(session.id, page);
       throw err;
@@ -1069,7 +1076,8 @@ class MuseDriverService {
     requestedSec: number | null = null,
     wantsMedia = false,
     expectedImages = 1,
-    isVideo = false
+    isVideo = false,
+    askedSec: number | null = null
   ): Promise<ChatResult> {
     try {
       console.log('[MuseDriver] Sending clean prompt to Muse:', cleanPrompt.slice(0, 100));
@@ -1367,6 +1375,15 @@ class MuseDriverService {
       // opening "Đang tạo video..." line with the page appearing idle in between.
       const graceMs = requestedSec || isVideo ? longRenderGraceMs : MEDIA_GRACE_MS;
       let stableSince: number | null = null;
+      // Clip ngắn hơn hẳn số giây đã xin là bản xem trước hoặc một đoạn; clip
+      // xin ≤ 10 giây không có `requestedSec` nên phải so riêng.
+      const targetSec = requestedSec ?? (isVideo && askedSec && askedSec > 0 ? askedSec : null);
+      // Kết nối đẩy của Muse có thể đứt (hay gặp qua proxy chậm): video đã xong
+      // mà trang không hề biết. Im quá lâu thì tải lại trang; và trước khi kết
+      // luận "không có gì" luôn tải lại xem một lần cuối.
+      let refreshedAt = startTime;
+      let refreshes = 0;
+      let finalLook = false;
 
       // 3. Poll the chat column for the assistant reply that follows our bubble.
       // Anchors on the actual bubble ELEMENT (exact text match, deepest node,
@@ -1474,59 +1491,74 @@ class MuseDriverService {
           Date.now() - lastChangeTime > 3500;
         if (stable) {
           if (stableSince === null) stableSince = Date.now();
-          const graceOver = Date.now() - stableSince > graceMs;
-          const onlySegments = isShortVideo(longestVideoSeconds(lastMedia), requestedSec);
+          const limitMs = finalLook ? FINAL_LOOK_MS : result.waiting ? graceMs * 2 : graceMs;
+          const graceOver = Date.now() - stableSince > limitMs;
+          const onlySegments = isShortVideo(longestVideoSeconds(lastMedia), targetSec);
           // A multi-image reply fills in one picture at a time: settling on
           // the first would drop the rest. Wait for all, or for the grace.
           const enough =
             expectedImages > 1
               ? lastMedia.filter((m) => m.kind !== 'video').length >= expectedImages
               : lastMedia.length > 0;
-          if ((enough && !onlySegments) || !wantsMedia || graceOver) break;
+          if ((enough && !onlySegments) || !wantsMedia) break;
+          if (graceOver) {
+            if (finalLook || !isVideo || enough || !result.rcFound || signal?.aborted) break;
+            finalLook = true;
+            console.log('[MuseDriver] hết giờ chờ mà chưa thấy video — tải lại trang xem lần cuối');
+            if (!(await this.refreshThread(page))) break;
+            stableSince = Date.now();
+            continue;
+          }
           // else keep polling for late-arriving media or the remaining segments
         } else {
           stableSince = null;
+        }
+        if (
+          isVideo &&
+          !lastMedia.length &&
+          result.rcFound &&
+          !result.failed &&
+          !finalLook &&
+          refreshes < 2 &&
+          Date.now() - Math.max(lastChangeTime, refreshedAt) > TIMING.silentReloadMs
+        ) {
+          refreshes++;
+          console.log(`[MuseDriver] trang im ${Math.round(TIMING.silentReloadMs / 1000)}s mà chưa có video — tải lại trang (lần ${refreshes})`);
+          await this.refreshThread(page);
+          refreshedAt = Date.now();
         }
       }
 
       console.log('[MuseDriver] Response completed. Length:', lastText.length, 'Media:', lastMedia.length);
       if (lastDbg) console.log('[MuseDriver] scope:', JSON.stringify(lastDbg));
 
+      if (isVideo && !lastMedia.length && !signal?.aborted) await saveMediaReport(page, 'Muse không trả video nào');
+
       // blob: URLs only live inside this page — fetch them here, persist to
       // data/media/, and hand the client a real URL it can play/download.
-      const mediaOut: string[] = [];
-      const mediaInfo: MediaInfo[] = [];
-      for (const m of selectFinalMedia(lastMedia, requestedSec)) {
-        let url: string | null = m.src;
-        let durationSec = m.durationSec ?? null;
-        if (!/^https?:/i.test(m.src)) {
-          if (signal?.aborted) break;
-          try {
-            let saved: { url: string; durationSec: number | null } | null = null;
-            if (m.full) {
-              const fullSrc = await this.openFullImage(page, m.full).catch(() => null);
-              if (fullSrc) saved = await this.saveBlobMedia(page, { ...m, src: fullSrc }).catch(() => null);
-              if (!saved) console.warn(`[MuseDriver] full-size image unavailable — keeping the ${m.full.width}px render's preview`);
-            }
-            saved ??= await this.saveBlobMedia(page, m);
-            url = saved?.url ?? null;
-            durationSec = durationSec ?? saved?.durationSec ?? null;
-          } catch (e: any) {
-            url = null;
-            console.warn('[MuseDriver] media save failed:', e?.message);
+      const chosen = (items: MediaItem[]) => dropPreviews(selectFinalMedia(items, requestedSec), targetSec);
+      let { urls: mediaOut, info: mediaInfo } = await this.collectMedia(page, chosen(lastMedia), signal);
+      if (lastMedia.length && !mediaOut.length && !signal?.aborted) {
+        // Muse đã làm xong, chỉ là chưa lấy được file: lấy lại ngay trong cuộc
+        // chat này. Báo "không có media" ở đây sẽ khiến video bị tạo lại từ đầu.
+        const threadUrl = /\/thread\/(?!new\b)[^/?#]+/.test(page.url()) ? page.url() : null;
+        await saveMediaReport(page, 'Có kết quả nhưng không lấy được file');
+        console.warn('[MuseDriver] tải lại cuộc chat để lấy lại file');
+        if (await this.refreshThread(page)) {
+          const again = await this.rereadMedia(page, cleanPrompt, signal);
+          if (again.length) {
+            lastMedia = again;
+            ({ urls: mediaOut, info: mediaInfo } = await this.collectMedia(page, chosen(again), signal));
           }
         }
-        if (!url) continue;
-        mediaOut.push(url);
-        mediaInfo.push({
-          url,
-          kind: mediaKindOf(m.name || m.src, m.kind),
-          duration_sec: durationSec,
-        });
+        if (!mediaOut.length && !signal?.aborted) {
+          await saveMediaReport(page, 'Tải lại trang vẫn không lấy được file');
+          throw new MediaFetchError(threadUrl);
+        }
       }
-      const partial = isShortVideo(longestVideoSeconds(lastMedia), requestedSec);
+      const partial = isShortVideo(longestVideoSeconds(lastMedia), targetSec);
       if (partial) {
-        console.warn(`[MuseDriver] render stopped at ${longestVideoSeconds(lastMedia)}s of ${requestedSec}s`);
+        console.warn(`[MuseDriver] render stopped at ${longestVideoSeconds(lastMedia)}s of ${targetSec}s`);
       }
       return { text: lastText, media: mediaOut, mediaInfo, partial };
     } catch (err) {
@@ -1536,47 +1568,92 @@ class MuseDriverService {
     }
   }
 
+  /** Lưu từng media vào data/media/; cái nào không lấy được thì bỏ khỏi kết quả. */
+  private async collectMedia(page: Page, items: MediaItem[], signal: AbortSignal | null): Promise<{ urls: string[]; info: MediaInfo[] }> {
+    const urls: string[] = [];
+    const info: MediaInfo[] = [];
+    for (const m of items) {
+      let url: string | null = m.src;
+      let durationSec = m.durationSec ?? null;
+      if (!/^https?:/i.test(m.src)) {
+        if (signal?.aborted) break;
+        try {
+          let saved: { url: string; durationSec: number | null } | null = null;
+          if (m.full) {
+            const fullSrc = await this.openFullImage(page, m.full).catch(() => null);
+            if (fullSrc) saved = await this.saveBlobMedia(page, { ...m, src: fullSrc }, signal).catch(() => null);
+            if (!saved) console.warn(`[MuseDriver] full-size image unavailable — keeping the ${m.full.width}px render's preview`);
+          }
+          saved ??= await this.saveBlobMedia(page, m, signal);
+          url = saved?.url ?? null;
+          durationSec = durationSec ?? saved?.durationSec ?? null;
+        } catch (e: any) {
+          url = null;
+          console.warn('[MuseDriver] media save failed:', e?.message);
+        }
+      }
+      if (!url) continue;
+      urls.push(url);
+      info.push({ url, kind: mediaKindOf(m.name || m.src, m.kind), duration_sec: durationSec });
+    }
+    return { urls, info };
+  }
+
+  /** Tải lại cuộc chat đang mở. false khi trang chưa có địa chỉ riêng để quay
+   *  lại (/thread/new) hoặc tải không lên. */
+  private async refreshThread(page: Page): Promise<boolean> {
+    if (/\/thread\/new\b/.test(page.url())) return false;
+    try {
+      const known = await page.evaluate(() => [...((window as any).__musePreMedia ?? [])] as string[]);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+      await page.waitForSelector('textarea', { timeout: 30000 });
+      await page.evaluate((list: string[]) => { (window as any).__musePreMedia = new Set(list); }, known);
+      return true;
+    } catch (e: any) {
+      console.warn('[MuseDriver] tải lại cuộc chat không được:', e?.message);
+      return false;
+    }
+  }
+
+  /** Đọc lại media của câu trả lời sau khi tải lại trang, chờ tới khi nó hiện ra. */
+  private async rereadMedia(page: Page, prompt: string, signal: AbortSignal | null): Promise<MediaItem[]> {
+    let seen: MediaItem[] = [];
+    for (const end = Date.now() + 60000; Date.now() < end && !signal?.aborted; ) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const result = await page.evaluate(readReply, prompt).catch(() => null);
+      const media = (result?.media ?? []) as MediaItem[];
+      // Hai lần đọc liền giống nhau thì danh sách đã yên.
+      if (media.length && JSON.stringify(media) === JSON.stringify(seen)) return media;
+      seen = media;
+    }
+    return seen;
+  }
+
   // Fetch a page-local blob: URL, persist it under data/media/, return the
   // public /api/media/<file> path (callers turn it absolute per-request).
-  private async saveBlobMedia(page: Page, m: MediaItem): Promise<{ url: string; durationSec: number | null } | null> {
-    if (m.src.startsWith('muse-audio:')) {
-      const blob = await this.playVoiceCard(page, m.src.slice('muse-audio:'.length));
-      if (!blob) return null;
-      m = { ...m, src: blob };
-    } else if (m.src.startsWith('muse-video:')) {
-      const opened = await page.evaluate(openVideoCard, m.src.slice('muse-video:'.length), 30000).catch(() => null);
+  private async saveBlobMedia(page: Page, m: MediaItem, signal: AbortSignal | null = null): Promise<{ url: string; durationSec: number | null } | null> {
+    let data: PageFile | null = null;
+    if (m.src.startsWith('muse-video:')) {
+      const opened = await collectVideoCard(page, m.src.slice('muse-video:'.length), { signal, expectedSec: m.durationSec ?? null });
       await page.keyboard.press('Escape').catch(() => {});
+      await this.closeImageViewer(page);
       if (!opened) {
-        await this.closeImageViewer(page);
-        console.warn('[MuseDriver] video card did not load after a click');
+        console.warn('[MuseDriver] không mở được thẻ video sau nhiều cách bấm');
         return null;
       }
-      m = { ...m, src: opened.src, durationSec: opened.durationSec ?? m.durationSec };
+      const durationSec = opened.durationSec ?? m.durationSec ?? null;
+      if (!opened.file) return opened.url ? { url: opened.url, durationSec } : null;
+      m = { ...m, durationSec: durationSec ?? undefined };
+      data = opened.file;
+    } else {
+      if (m.src.startsWith('muse-audio:')) {
+        const blob = await this.playVoiceCard(page, m.src.slice('muse-audio:'.length));
+        if (!blob) return null;
+        m = { ...m, src: blob };
+      }
+      data = await fetchPageFile(page, m.src, signal);
     }
-    // A blob fetch can hang inside a busy page (seen with parallel renders on
-    // one account) until puppeteer's 3-minute protocol timeout — bound it and
-    // try once more before giving the picture up.
-    const fetchBlob = () => page.evaluate(async (u: string) => {
-      try {
-        const r = await fetch(u, { signal: AbortSignal.timeout(30000) });
-        const b = await r.blob();
-        if (!b.size || b.size > 512 * 1024 * 1024) return null;
-        const buf = new Uint8Array(await b.arrayBuffer());
-        let s = '';
-        for (let i = 0; i < buf.length; i += 0x8000) {
-          s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-        }
-        return { b64: btoa(s), mime: b.type || '' };
-      } catch {
-        return null;
-      }
-    }, m.src);
-    const withDeadline = () => Promise.race([
-      fetchBlob(),
-      new Promise<null>((r) => setTimeout(() => r(null), 40000)),
-    ]);
-    const data = (await withDeadline()) ?? (await withDeadline());
-    if (!data?.b64) {
+    if (!data) {
       // A real URL the page may not fetch (CORS) is still a usable result.
       return /^https?:/i.test(m.src) ? { url: m.src, durationSec: m.durationSec ?? null } : null;
     }
@@ -1604,9 +1681,9 @@ class MuseDriverService {
       .toString(36)
       .slice(2, 6)}${ext}`;
     fs.mkdirSync(MEDIA_DIR, { recursive: true });
-    const bytes = Buffer.from(data.b64, 'base64');
+    const { bytes } = data;
     const url = persistMediaFile(fname, bytes);
-    console.log('[MuseDriver] saved media:', fname, `(${(data.b64.length * 0.75 / 1024 / 1024).toFixed(1)}MB)`);
+    console.log('[MuseDriver] saved media:', fname, `(${(bytes.length / 1024 / 1024).toFixed(1)}MB)`);
     // Videos get their length from the page; audio is measured from the file.
     return { url, durationSec: ext === '.mp3' ? mp3DurationSec(bytes) : m.durationSec ?? null };
   }

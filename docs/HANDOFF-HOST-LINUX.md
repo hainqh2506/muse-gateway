@@ -32,6 +32,12 @@ Tài liệu này tóm tắt toàn bộ các nâng cấp đã thực hiện trên
   - `GET /v1/tasks/{id}/content`: tải thẳng file mp4/ảnh có xác thực Bearer key.
   - `POST /v1/tasks`: hỗ trợ thêm header `Idempotency-Key`, `aspect_ratio`, `image_url`, `first_frame: true/false`, và `reference_images: [{ url, name }]` (gọi `@tên` trong prompt).
 
+- **Lấy file video chắc tay hơn ([src/lib/videoCard.ts](src/lib/videoCard.ts)):**
+  - Mở thẻ video nhiều lượt với nhiều cách bấm, tổng hạn `MUSE_VIDEO_OPEN_TIMEOUT_MS` (mặc định 180 giây); còn đang tải thì chờ tiếp.
+  - Muse đã có kết quả mà lấy file hỏng thì tải lại đúng cuộc chat đó để lấy, **không tạo video mới**. Vẫn hỏng thì `error_code: "media_fetch_failed"` kèm `thread_url`.
+  - Trang im 2 phút mà chưa có video thì tự tải lại, phòng khi mất kết nối đẩy (hay gặp qua proxy chậm).
+  - Mỗi lần hỏng ghi `<MUSE_DATA_DIR>/data/debug/media-*.json` (giữ 20 bản): cấu trúc thẻ và trạng thái các `<video>`, đã bỏ chữ, địa chỉ, tên file.
+
 ### C. Nạp nhanh lô tài khoản & Quản trị Pool
 - **Thư mục `batches/` an toàn git (`<MUSE_DATA_DIR>/data/batches/`):**
   - Tự hiểu định dạng `email|password|invite_code|cookie` (lấy `email` làm tên card, cột cookie có `hatch_sess=` làm session) lẫn cookie thuần ([src/lib/accountBatch.ts](src/lib/accountBatch.ts)).

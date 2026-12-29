@@ -82,7 +82,10 @@ Khoá API: đọc từ biến môi trường \`MUSE_GATEWAY_KEY\` (dạng \`sk-m
 3. Gọi \`POST /v1/tasks\` kèm header \`Idempotency-Key\` → lưu \`id\`.
 4. Chờ kết quả: poll \`GET /v1/tasks/{id}\` mỗi 10–15 giây (hoặc gộp lô với \`GET /v1/tasks?ids=…\`), hoặc nhận qua \`webhook_url\`. **Không tự huỷ sớm khi chờ lâu** — đọc \`eta_seconds\` để hiển thị tiến độ.
 5. Khi \`status === "succeeded"\`: tải file mp4 từ \`url\` về lưu trữ ở máy client trước thời điểm \`expires_at\`.
-6. Nếu \`status === "failed"\`: đọc \`error\` để xử lý hoặc thử lại với \`Idempotency-Key\` mới.
+6. Nếu \`status === "failed"\`: đọc \`error\` (câu chữ) và \`error_code\` (cho máy) để xử lý:
+   - \`content_blocked\`: Muse từ chối nội dung, sửa lời nhắc. \`geo_blocked\`: chặn vùng. \`no_account\`: hết tài khoản dùng được. \`invalid_input\`: dữ liệu gửi vào sai.
+   - \`no_media\`: Muse không tạo ra file. \`timeout\`: quá giờ. \`internal\`: lỗi khác. Có thể thử lại với \`Idempotency-Key\` mới.
+   - \`media_fetch_failed\`: Muse ĐÃ làm xong nhưng gateway không lấy được file; gửi lại sẽ tốn thêm một lượt. Kết quả còn trong cuộc chat ở \`thread_url\`.
 
 ## Webhook (tuỳ chọn)
 - Gateway gửi \`POST\` JSON \`{"event": "task.succeeded" | "task.failed" | "task.cancelled", "task": { ... }}\` (tự retry 2 lần nếu không trả 2xx).

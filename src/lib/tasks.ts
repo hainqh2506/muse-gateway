@@ -4,13 +4,14 @@ import path from 'node:path';
 import { dataPath } from './dataDir';
 import { apiKeyService } from './apiKeys';
 import { assertDialableUrl } from './imageRefs';
-import { mediaKindOf, type MediaInfo, withOrigin } from './mediaResult';
+import { isMediaFetchError, mediaKindOf, type MediaInfo, withOrigin } from './mediaResult';
 import { MEDIA_DIR, MEDIA_TTL_MS } from './mediaStore';
 import type { ChatResult } from './museDriver';
 import { baseKind, type ModelKind } from './modelKind';
 import { musePool } from './musePool';
 import { readJsonFile, writeJsonAtomic } from './safeJson';
 import { settingsService } from './settings';
+import { taskErrorCode, type TaskErrorCode } from './taskErrors';
 import { buildTaskPrompt, signWebhook, type TaskInput } from './taskInput';
 import { isRetryableTaskError, pickNextFairTask } from './taskQueue';
 
@@ -74,6 +75,8 @@ interface TaskRecord {
     /** The task whose result this one edits (source_task). */
     sourceTask?: string | null;
   };
+  /** Vì sao hỏng, dạng mã. Vắng thì suy từ câu lỗi. */
+  errorCode?: TaskErrorCode | null;
 }
 
 /** What a source_task resolves to: where to continue and what to attach. */
@@ -170,6 +173,7 @@ export function taskView(task: TaskRecord, etaSeconds?: number | null, queuePosi
     account_id: task.accountId,
     source_task: task.request?.sourceTask ?? null,
     error: task.error,
+    error_code: task.error ? task.errorCode ?? taskErrorCode(task.error) : null,
     webhook_status: task.webhookStatus,
   };
 }
@@ -399,6 +403,16 @@ class TaskService {
     } catch (error: any) {
       if (task.status !== 'running') return;
       const errMsg = String(error?.message || 'Generation failed.');
+      // Kết quả vẫn nằm trong cuộc chat của Muse: báo chỗ để lấy, không tạo lại.
+      if (isMediaFetchError(error)) {
+        this.finish(task, 'failed', {
+          error: errMsg,
+          errorCode: error.code,
+          threadUrl: error.threadUrl,
+          accountId: error.accountId,
+        });
+        return;
+      }
       const retries = task.retryCount ?? 0;
       if (retries < MAX_TASK_RETRIES && isRetryableTaskError(errMsg) && !task.account) {
         task.retryCount = retries + 1;

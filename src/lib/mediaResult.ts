@@ -75,6 +75,36 @@ export function selectFinalMedia(items: MediaItem[], requested: number | null): 
   return [longest];
 }
 
+/**
+ * Clip dưới 10 giây: Muse có khi hiện bản xem trước hoặc một đoạn ngắn trước
+ * bản cuối. Có clip đủ dài thì bỏ các bản ngắn; chưa có thì giữ nguyên.
+ */
+export function dropPreviews(items: MediaItem[], asked: number | null): MediaItem[] {
+  const short = (item: MediaItem) => item.kind === 'video' && isShortVideo(item.durationSec ?? 0, asked);
+  return items.some((item) => item.kind === 'video' && item.durationSec && !short(item))
+    ? items.filter((item) => !short(item))
+    : items;
+}
+
+/** Muse đã làm xong nhưng gateway không lấy được file. Khác với "Muse không
+ *  tạo gì": tạo lại chỉ tốn thêm lượt, vì kết quả vẫn nằm trong cuộc chat. */
+export class MediaFetchError extends Error {
+  readonly code = 'media_fetch_failed';
+  threadUrl: string | null;
+  accountId: string | null;
+  constructor(threadUrl: string | null, accountId: string | null = null) {
+    super(
+      'Muse đã làm xong nhưng gateway không lấy được file kết quả, kể cả sau khi tải lại trang. ' +
+        'Không tạo lại để khỏi tốn thêm lượt; kết quả vẫn nằm trong cuộc chat ở `thread_url`.',
+    );
+    this.threadUrl = threadUrl;
+    this.accountId = accountId;
+  }
+}
+
+/** So bằng mã thay vì instanceof: Next có thể nạp module này nhiều bản. */
+export const isMediaFetchError = (error: any): error is MediaFetchError => error?.code === 'media_fetch_failed';
+
 const KIND_BY_EXTENSION: [RegExp, MediaKind][] = [
   [/\.(mp4|webm|mov|mkv|m3u8)(\?|#|$)/i, 'video'],
   [/\.(png|jpe?g|webp|gif)(\?|#|$)/i, 'image'],

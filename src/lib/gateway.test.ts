@@ -17,6 +17,8 @@ import { buildTaskPrompt, parseTaskInput, signWebhook } from './taskInput.ts';
 import { normalizeProxyUrl } from './proxyFetch.ts';
 import { buildLlmsTxt, buildSkillMd } from './agentSkill.ts';
 import { isRetryableTaskError, pickNextFairTask } from './taskQueue.ts';
+import { taskErrorCode } from './taskErrors.ts';
+import { dropPreviews, MediaFetchError } from './mediaResult.ts';
 import { parseAccountBatchText } from './accountBatch.ts';
 import { mp3DurationSec } from './mp3.ts';
 import { mediaUsage, sumMediaUsage } from './usageMedia.ts';
@@ -408,6 +410,7 @@ test('env example matches code defaults', async () => {
     MUSE_LANES_PER_ACCOUNT: '0',
     MUSE_MEDIA_TIMEOUT_MS: '900000',
     MUSE_LONG_RENDER_GRACE_MS: '300000',
+    MUSE_VIDEO_OPEN_TIMEOUT_MS: '180000',
     MUSE_MEDIA_TTL_HOURS: '168',
     MUSE_MEDIA_MAX_MB: '20480',
     MUSE_MEDIA_EPHEMERAL: '0',
@@ -555,6 +558,32 @@ test('isRetryableTaskError retries infra/proxy errors but never policy or geo-bl
   assert.equal(isRetryableTaskError('Content violates safety policy'), false);
   assert.equal(isRetryableTaskError('Video generation is not available in your region'), false);
   assert.equal(isRetryableTaskError('Bị chặn vùng (geo-block)'), false);
+});
+
+test('mã lỗi chỉ gán khi câu lỗi nói rõ', () => {
+  const cases: [string, string][] = [
+    ['Muse returned no media: mình chưa làm được', 'no_media'],
+    ['Muse returned no media: this violates our content policy', 'content_blocked'],
+    ['Video generation is not available in your region', 'geo_blocked'],
+    ['Không có tài khoản Muse nào khả dụng.', 'no_account'],
+    ['Navigation timeout of 30000 ms exceeded', 'timeout'],
+    ['Prompt rỗng.', 'invalid_input'],
+    [new MediaFetchError(null).message, 'media_fetch_failed'],
+    ['net::ERR_PROXY_CONNECTION_FAILED', 'internal'],
+  ];
+  for (const [message, code] of cases) assert.equal(taskErrorCode(message), code, message);
+});
+
+test('không lấy được file thì không tự tạo lại', () => {
+  assert.equal(isRetryableTaskError(new MediaFetchError(null).message), false);
+});
+
+test('bản xem trước ngắn bị bỏ khi đã có clip đủ dài', () => {
+  const preview = { src: 'blob:a', kind: 'video' as const, durationSec: 5 };
+  const final = { src: 'blob:b', kind: 'video' as const, durationSec: 8 };
+  assert.deepEqual(dropPreviews([preview, final], 8), [final]);
+  assert.deepEqual(dropPreviews([preview], 8), [preview]);
+  assert.deepEqual(dropPreviews([preview, final], null), [preview, final]);
 });
 
 test('parseAccountBatchText parses pipe-delimited email|pass|invite|cookie and raw cookies', () => {
