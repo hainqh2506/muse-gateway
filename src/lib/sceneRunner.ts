@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dataPath } from './dataDir';
 import { assertDialableUrl } from './imageRefs';
-import { isMediaFetchError, mediaKindOf } from './mediaResult';
+import { isMediaFetchError, mediaKindOf, noMediaMessage } from './mediaResult';
 import { adoptMediaFile, holdMedia, MEDIA_DIR, MEDIA_TTL_MS, persistMediaFile, releaseMedia } from './mediaStore';
 import type { ChatResult } from './museDriver';
 import { taskErrorCode, type TaskErrorCode } from './taskErrors';
@@ -338,7 +338,7 @@ const checkAlive = (signal: AbortSignal) => {
 async function localClip(result: ChatResult, signal: AbortSignal): Promise<string> {
   const media = result.mediaInfo ?? result.media.map((url) => ({ url, kind: mediaKindOf(url), duration_sec: null }));
   const video = media.filter((item) => item.kind === 'video').pop();
-  if (!video) throw new Error(`Muse returned no media: ${result.text.slice(0, 300)}`);
+  if (!video) throw new Error(noMediaMessage(result));
   const local = video.url.match(/^(?:https?:\/\/[^/]+)?\/api\/media\/([\w.-]+)$/);
   if (local) return local[1];
   await assertDialableUrl(video.url, false);

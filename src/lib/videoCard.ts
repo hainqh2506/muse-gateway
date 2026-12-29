@@ -28,7 +28,18 @@ export const TIMING = {
   stallMs: 45_000,
   /** Trang im quá lâu dù Muse đã trả lời: tải lại, phòng khi mất kết nối đẩy. */
   silentReloadMs: 120_000,
+  /** Sau khi tải lại trang, bỏ qua dấu hiệu "đang làm" thoáng qua lúc trang dựng. */
+  settleMs: 10_000,
+  /** Chờ thêm sau lần tải lại trang cuối cùng, để danh sách tin kịp hiện. */
+  finalLookMs: 30_000,
+  /** Sớm nhất được kết luận Muse bị kẹt. Lượt tốt chậm nhất từng đo: 338 giây (clip 15 giây). */
+  stuckMs: 360_000,
+  /** Clip dài thì chờ lâu theo: mỗi giây video xin thêm chừng này. */
+  stuckPerSecMs: 24_000,
 };
+
+/** Từ lúc gửi tới lúc được coi là kẹt, theo số giây video đã xin. */
+export const stuckAfterMs = (askedSec: number | null) => Math.max(TIMING.stuckMs, (askedSec ?? 0) * TIMING.stuckPerSecMs);
 
 const FETCH_LIMIT_MS = 10 * 60_000;
 const READ_CHUNK = 6 * 1024 * 1024; // chia hết cho 3 để các khúc base64 nối được

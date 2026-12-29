@@ -12,7 +12,7 @@ import { dataPath } from './dataDir';
 import type { OpenAIModel, Profile } from '@/types';
 import { readReply } from './driverPage';
 import { pollDelayMs } from './pollPace';
-import { collectVideoCard, fetchPageFile, type PageFile, saveMediaReport, TIMING } from './videoCard';
+import { collectVideoCard, fetchPageFile, type PageFile, saveMediaReport, stuckAfterMs, TIMING } from './videoCard';
 import { baseKind, type ModelKind } from './modelKind';
 import {
   dropPreviews,
@@ -83,6 +83,8 @@ export interface ChatResult {
   /** The render never reached the requested length — `media` is the longest
    *  clip Muse delivered. */
   partial?: boolean;
+  /** Muse nhận việc rồi đứng yên, tải lại trang nhiều lần vẫn vậy: nên thử tài khoản khác. */
+  stalled?: boolean;
   /** The Muse thread the reply landed in — page URL captured after send.
    *  Needed so follow-up tasks can return to the same conversation. */
   threadUrl?: string | null;
@@ -95,8 +97,6 @@ const MAX_CMD_ROUNDS = 5;
 const RENDERS_PER_ACCOUNT = 2;
 const IMAGE_STALL_MS = 90000;
 const DEAD_CARD_MS = 20000;
-/** Chờ thêm sau lần tải lại trang cuối cùng, để danh sách tin kịp hiện. */
-const FINAL_LOOK_MS = 30000;
 
 /** Parallel pages (tabs) per saved account. Each lane drives its own Muse
  *  thread — Muse renders server-side per conversation, so one account can
@@ -522,6 +522,7 @@ class MuseDriverService {
       let lastMedia: string[] = [];
       let lastMediaInfo: MediaInfo[] = [];
       let partial = false;
+      let stalled = false;
       const requestedSec = outputKind === 'video' ? requestedVideoSeconds(prompt, durationSec) : null;
       const expectedImages = outputKind === 'image' ? Math.max(1, Math.min(4, Math.round(imageCount || 1))) : 1;
       const makeResult = (): ChatResult => ({
@@ -529,6 +530,7 @@ class MuseDriverService {
         media: lastMedia,
         mediaInfo: lastMediaInfo,
         partial,
+        stalled,
         // The URL Muse is on after the reply — /thread/new redirects to the
         // real /thread/<id> once the first message posts, so this is the
         // reliable way to learn which conversation a task landed in.
@@ -557,6 +559,11 @@ class MuseDriverService {
           return makeResult();
         }
         if (result.text) lastReply = result.text;
+        if (result.stalled) {
+          stalled = true;
+          if (buffered && onChunk) onChunk(buffered);
+          return makeResult();
+        }
         if (result.media.length) {
           lastMedia = result.media;
           lastMediaInfo = result.mediaInfo ?? [];
@@ -1384,6 +1391,13 @@ class MuseDriverService {
       let refreshedAt = startTime;
       let refreshes = 0;
       let finalLook = false;
+      // Kẹt: Muse để lại khung chờ rồi đứng yên. Chỉ kết luận khi đã quá lâu so
+      // với lượt tốt chậm nhất, và hai lần tải lại đều ra đúng trang cũ.
+      const stuckMs = stuckAfterMs(targetSec);
+      let textsAtReload: string[] = [];
+      let firstReloadAt = 0;
+      let busyAt = 0;
+      let stalled = false;
 
       // 3. Poll the chat column for the assistant reply that follows our bubble.
       // Anchors on the actual bubble ELEMENT (exact text match, deepest node,
@@ -1485,13 +1499,43 @@ class MuseDriverService {
           console.log(`[MuseDriver] ${result.pendingCards} image card(s) never loaded (Muse-side failure) — taking what arrived`);
           break;
         }
+        const settled = Date.now() - refreshedAt > TIMING.settleMs;
+        if (result.busy && settled) {
+          busyAt = Date.now();
+          if (finalLook) {
+            // Muse làm tiếp thật: bỏ kết luận vội, theo dõi lại từ đầu.
+            finalLook = stalled = false;
+            refreshes = 0;
+            textsAtReload = [];
+          }
+        }
+        if (
+          isVideo &&
+          !finalLook &&
+          !result.busy &&
+          !lastMedia.length &&
+          result.skeletons &&
+          textsAtReload.length >= 2 &&
+          textsAtReload.every((text) => text === lastText) &&
+          busyAt < firstReloadAt &&
+          settled &&
+          Date.now() - startTime > stuckMs - TIMING.finalLookMs
+        ) {
+          finalLook = stalled = true;
+          console.log('[MuseDriver] trang đứng yên với khung chờ, tải lại hai lần không đổi — xem lần cuối rồi bỏ lượt này');
+          if (!(await this.refreshThread(page))) break;
+          refreshedAt = stableSince = Date.now();
+          continue;
+        }
         const stable =
           !result.busy &&
           (lastText.length > 0 || lastMedia.length > 0) &&
           Date.now() - lastChangeTime > 3500;
         if (stable) {
           if (stableSince === null) stableSince = Date.now();
-          const limitMs = finalLook ? FINAL_LOOK_MS : result.waiting ? graceMs * 2 : graceMs;
+          // Còn khung chờ thì chưa bỏ sớm hơn mốc kẹt.
+          const quietMs = result.skeletons && isVideo ? Math.max(graceMs, stuckMs) : graceMs;
+          const limitMs = finalLook ? TIMING.finalLookMs : result.waiting ? graceMs * 2 : quietMs;
           const graceOver = Date.now() - stableSince > limitMs;
           const onlySegments = isShortVideo(longestVideoSeconds(lastMedia), targetSec);
           // A multi-image reply fills in one picture at a time: settling on
@@ -1506,7 +1550,7 @@ class MuseDriverService {
             finalLook = true;
             console.log('[MuseDriver] hết giờ chờ mà chưa thấy video — tải lại trang xem lần cuối');
             if (!(await this.refreshThread(page))) break;
-            stableSince = Date.now();
+            refreshedAt = stableSince = Date.now();
             continue;
           }
           // else keep polling for late-arriving media or the remaining segments
@@ -1524,15 +1568,19 @@ class MuseDriverService {
         ) {
           refreshes++;
           console.log(`[MuseDriver] trang im ${Math.round(TIMING.silentReloadMs / 1000)}s mà chưa có video — tải lại trang (lần ${refreshes})`);
-          await this.refreshThread(page);
+          const reloaded = await this.refreshThread(page);
           refreshedAt = Date.now();
+          if (reloaded && textsAtReload.push(lastText) === 1) firstReloadAt = refreshedAt;
         }
       }
 
       console.log('[MuseDriver] Response completed. Length:', lastText.length, 'Media:', lastMedia.length);
       if (lastDbg) console.log('[MuseDriver] scope:', JSON.stringify(lastDbg));
 
-      if (isVideo && !lastMedia.length && !signal?.aborted) await saveMediaReport(page, 'Muse không trả video nào');
+      stalled &&= !lastMedia.length;
+      if (isVideo && !lastMedia.length && !signal?.aborted) {
+        await saveMediaReport(page, stalled ? 'Muse đứng yên, không trả video' : 'Muse không trả video nào');
+      }
 
       // blob: URLs only live inside this page — fetch them here, persist to
       // data/media/, and hand the client a real URL it can play/download.
@@ -1560,7 +1608,7 @@ class MuseDriverService {
       if (partial) {
         console.warn(`[MuseDriver] render stopped at ${longestVideoSeconds(lastMedia)}s of ${targetSec}s`);
       }
-      return { text: lastText, media: mediaOut, mediaInfo, partial };
+      return { text: lastText, media: mediaOut, mediaInfo, partial, stalled };
     } catch (err) {
       // Slot cleanup is the caller's (chat) responsibility.
       console.error('[MuseDriver] Round error:', err);

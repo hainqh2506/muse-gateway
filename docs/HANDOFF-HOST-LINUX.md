@@ -36,6 +36,7 @@ Tài liệu này tóm tắt toàn bộ các nâng cấp đã thực hiện trên
   - Mở thẻ video nhiều lượt với nhiều cách bấm, tổng hạn `MUSE_VIDEO_OPEN_TIMEOUT_MS` (mặc định 180 giây); còn đang tải thì chờ tiếp.
   - Muse đã có kết quả mà lấy file hỏng thì tải lại đúng cuộc chat đó để lấy, **không tạo video mới**. Vẫn hỏng thì `error_code: "media_fetch_failed"` kèm `thread_url`.
   - Trang im 2 phút mà chưa có video thì tự tải lại, phòng khi mất kết nối đẩy (hay gặp qua proxy chậm).
+  - Muse để lại khung chờ rồi đứng yên (không vòng quay, chữ không đổi qua hai lần tải lại) thì tải lại xem lần cuối ở khoảng 330 giây và bỏ lượt ở khoảng 6 phút, thay vì hơn 11 phút; clip dài hơn 15 giây thì mốc này là 24 giây cho mỗi giây video. Trong 10 phút sau đó pool ưu tiên tài khoản khác. Mốc nằm trong `TIMING` của `videoCard.ts`; lượt tốt chậm nhất từng đo là 338 giây với clip 15 giây.
   - Mỗi lần hỏng ghi `<MUSE_DATA_DIR>/data/debug/media-*.json` (giữ 20 bản): cấu trúc thẻ và trạng thái các `<video>`, đã bỏ chữ, địa chỉ, tên file.
 
 ### C. Nạp nhanh lô tài khoản & Quản trị Pool
@@ -55,7 +56,7 @@ Tài liệu này tóm tắt toàn bộ các nâng cấp đã thực hiện trên
 `POST /v1/tasks` nhận `scenes` (1–8 cảnh, mỗi cảnh 4–15 giây), tạo lần lượt từng cảnh rồi ghép thành một mp4 liền mạch. Hợp đồng API và ví dụ nằm trong `GET /SKILL.md`; phần dưới dành cho người vận hành và sửa mã.
 - **Mã nguồn:** [src/lib/taskInput.ts](src/lib/taskInput.ts) đọc và kiểm request; [src/lib/sceneRunner.ts](src/lib/sceneRunner.ts) chạy từng cảnh, thử lại, làm lại, chạy tiếp; [src/lib/videoStitch.ts](src/lib/videoStitch.ts) gọi ffmpeg, đo chỗ nối và ghép; test ở [src/lib/scenes.test.ts](src/lib/scenes.test.ts) (Muse giả, ffmpeg thật).
 - **Cách nối:** chọn khung nét nhất trong 0,5 giây cuối, cắt cảnh đúng tại đó, gửi khung đó làm khung đầu cảnh sau. Clip về thì đo độ giống (SSIM đã bù sáng), bỏ khung trùng, chỉnh màu nhẹ nếu lệch. Độ giống dưới `MUSE_SCENE_MATCH_MIN` (mặc định 0,7) thì làm lại cảnh đúng một lần, vẫn lệch thì chuyển cảnh mờ và ghi `join.kind: "dissolve"`.
-- **Khung hình đích** lấy theo cảnh đầu tiên xong; clip khác tỷ lệ bị cắt mép và có `note`. Tiếng trộn ở 48 kHz theo mốc khung hình nên không trôi dần; cảnh không có tiếng thì chèn im lặng.
+- **Khung hình đích** lấy theo cảnh đầu tiên xong; clip khác tỷ lệ bị cắt mép và có `note`. Tiếng trộn ở 48 kHz theo mốc khung hình nên không trôi dần; cảnh không có tiếng thì chèn im lặng. Cảnh nhỏ tiếng được kéo lên gần cảnh to nhất (tối đa 12 dB, không vượt đỉnh), cảnh to hạ tối đa 6 dB khi cần.
 - **Hàng đợi:** cả video chiếm một chỗ. Trạng thái từng cảnh nằm trong `tasks.json`, ảnh đầu vào ở `<MUSE_DATA_DIR>/data/scenes/<task>/`, nên gateway khởi động lại là tự làm tiếp từ cảnh dở (tối đa 5 lần khởi động lại cho một video). Clip của video chưa ghép xong không bị lượt dọn file đụng tới. Ảnh đầu vào giữ tới `MUSE_MEDIA_TTL_HOURS` sau khi xong để còn làm lại được từng cảnh.
 - **Tải máy:** lúc ghép dùng ffmpeg tối đa 4 luồng.
 - **Chưa kiểm với Muse thật** (mới thử bằng Muse giả và clip có sẵn): Muse có bám khung đầu không, ngưỡng 0,7 có hợp không, có tuân lời dặn không nhạc nền không. Theo dõi `join` của vài video đầu; dòng log `[Scenes] … không theo khung đầu (…)` cho biết độ giống đo được.

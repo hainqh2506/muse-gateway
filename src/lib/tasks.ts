@@ -4,7 +4,7 @@ import path from 'node:path';
 import { dataPath } from './dataDir';
 import { apiKeyService } from './apiKeys';
 import { assertDialableUrl } from './imageRefs';
-import { isMediaFetchError, mediaKindOf, type MediaInfo, withOrigin } from './mediaResult';
+import { isMediaFetchError, mediaKindOf, type MediaInfo, withOrigin, noMediaMessage } from './mediaResult';
 import { MEDIA_DIR, MEDIA_TTL_MS } from './mediaStore';
 import type { ChatResult } from './museDriver';
 import { baseKind, type ModelKind } from './modelKind';
@@ -461,7 +461,7 @@ export class TaskService {
         task.text = result.text;
         task.threadUrl = result.threadUrl ?? null;
         task.accountId = result.accountId ?? null;
-        throw new Error(`Muse returned no media: ${result.text.slice(0, 300)}`);
+        throw new Error(noMediaMessage(result));
       }
       this.complete(task, result);
     } catch (error: any) {

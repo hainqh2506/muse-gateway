@@ -93,6 +93,8 @@ const POOL_FILE = dataPath('pool.json');
 const USAGE_FILE = dataPath('usage.jsonl');
 const COOLDOWN_MAX_MS = 60 * 60 * 1000; // quota: 1h
 const COOLDOWN_AUTH_MS = 24 * 60 * 60 * 1000; // auth/dead cookie: 24h
+/** Sau một lượt bị kẹt, chừng này lâu thì ưu tiên tài khoản khác. */
+const STALL_AVOID_MS = 10 * 60_000;
 const COOLDOWN_GEO_MS = 15 * 60 * 1000; // region-restricted / geo-block: 15m
 const MAX_ACCOUNTS_PER_REQUEST = 8;
 // When every account is resting, wait this long for the first one to come
@@ -382,6 +384,8 @@ class MusePoolService {
     console.log(`[MusePool] "${session.name}" có cookie mới — gỡ trạng thái nghỉ do hết đăng nhập`);
   }
 
+  private stalledAt = new Map<string, number>();
+
   private pickAccount(
     tried: Set<string>,
     accountIds: string[] | null,
@@ -396,11 +400,15 @@ class MusePoolService {
       return st.enabled && st.cooldownUntil <= now;
     });
     if (!candidates.length) return null;
-    if (strategy === 'fallback') return candidates[0];
-    const idx = this.state.rrPointer % candidates.length;
-    this.state.rrPointer = (this.state.rrPointer + 1) % Math.max(candidates.length, 1);
+    // Tài khoản vừa bị Muse bỏ kẹt một lượt thì xếp sau, để lượt làm lại sang
+    // tài khoản khác. Không cho nghỉ hẳn: chỉ còn nó thì vẫn dùng.
+    const fresh = candidates.filter((s) => now - (this.stalledAt.get(s.id) ?? 0) > STALL_AVOID_MS);
+    const usable = fresh.length ? fresh : candidates;
+    if (strategy === 'fallback') return usable[0];
+    const idx = this.state.rrPointer % usable.length;
+    this.state.rrPointer = (this.state.rrPointer + 1) % usable.length;
     this.save();
-    return candidates[idx];
+    return usable[idx];
   }
 
   // Classify the failure to decide how long the account sits out.
@@ -480,6 +488,10 @@ class MusePoolService {
       // take the resume path and collect the still-running generation. A
       // partial video is the same state one step later.
       const wantsMedia = opts.kind !== 'chat';
+      if (result.stalled && result.accountId) {
+        this.stalledAt.set(result.accountId, Date.now());
+        console.warn(`[MusePool] Muse bỏ kẹt lượt này — trong ${STALL_AVOID_MS / 60_000} phút tới ưu tiên tài khoản khác`);
+      }
       if (!result.partial && (!wantsMedia || result.media.length > 0)) {
         this.idemDone.set(key, { result, at: Date.now() });
       }

@@ -17,9 +17,11 @@ const { museDriver } = await import('./museDriver.ts');
 const { musePool } = await import('./musePool.ts');
 const { taskService } = await import('./tasks.ts');
 const { getBrowserExecutable } = await import('./museService.ts');
-const { TIMING } = await import('./videoCard.ts');
+const { stuckAfterMs, TIMING } = await import('./videoCard.ts');
 const { MediaFetchError } = await import('./mediaResult.ts');
 
+const REAL = { ...TIMING };
+const FAST = { pollMs: 50, silentMs: 1000, reactedMs: 2000, silentReloadMs: 6000, settleMs: 1000, finalLookMs: 4000, stuckMs: 22_000, stuckPerSecMs: 0 };
 const chrome = getBrowserExecutable();
 const skip = !chrome;
 const PROMPT = 'Tạo video 8 giây: con mèo chạy trên bãi biển';
@@ -59,6 +61,17 @@ const SCENARIOS: Record<string, string> = {
   decorBeside: `function onSent() { say('Xong rồi'); add('<div id="x" style="width:400px"></div>');
       const p = mount(document.getElementById('x'), 'decor'); p.style.width = '100%'; Object.defineProperty(p, 'duration', { get: () => 5 });
       showCard(good); }`,
+  // Muse để lại khung chờ rồi đứng yên; video trang trí vẫn hiện như thường.
+  stuck: `const idle = () => { say('Mình đang tạo video'); add('<div data-slot="skeleton" style="width:300px;height:200px"></div><div id="x" style="width:128px"></div>');
+      const p = mount(document.getElementById('x'), 'decor'); Object.defineProperty(p, 'duration', { get: () => 5 }); };
+      function onSent() { idle(); } if (LOADS > 1) { bubble(); idle(); }`,
+  // Trông y như kẹt, nhưng sau lần tải lại thứ hai video mới xong, sát hạn.
+  slowButAlive: `const idle = () => { say('Mình đang tạo video'); add('<div data-slot="skeleton" style="width:300px;height:200px"></div>'); };
+      function onSent() { idle(); } if (LOADS > 1) { bubble(); idle(); } if (LOADS > 2) setTimeout(() => showCard(good), 1500);`,
+  // Đứng yên hai lần tải lại rồi Muse làm tiếp thật (có vòng quay) quá cả mốc kẹt.
+  resumesLate: `const idle = () => { say('Mình đang tạo video'); add('<div data-slot="skeleton" style="width:300px;height:200px"></div>'); };
+      function onSent() { idle(); } if (LOADS > 1) { bubble(); idle(); }
+      if (LOADS > 3) { add('<div class="group/msg" id="spin"><i class="animate-spin">.</i></div>'); setTimeout(() => { document.getElementById('spin').remove(); showCard(good); }, 7000); }`,
   // Thẻ hỏng ở lần xem đầu, tải lại trang thì mở được.
   goodAfterReload: `function onSent() { say('Xong rồi'); showCard(null); } if (LOADS > 1) { bubble(); say('Xong rồi'); showCard(good); }`,
   neverOpens: `function onSent() { say('Xong rồi'); showCard(null); } if (LOADS > 1) { bubble(); say('Xong rồi'); showCard(null); }`,
@@ -78,7 +91,7 @@ before(async () => {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   if (chrome) browser = await puppeteer.launch({ executablePath: chrome.path, headless: true });
-  Object.assign(TIMING, { pollMs: 50, silentMs: 1000, reactedMs: 2000, silentReloadMs: 6000 });
+  Object.assign(TIMING, FAST);
 });
 after(async () => {
   await browser?.close();
@@ -113,6 +126,30 @@ test('có thẻ kết quả thật thì video trang trí không làm chờ thêm
   assert.ok(Date.now() - started < 12_000);
 });
 
+test('Muse để khung chờ rồi đứng yên: bỏ lượt đúng mốc, đánh dấu kẹt', { skip }, async () => {
+  const started = Date.now();
+  const result = await run('stuck');
+  const took = Date.now() - started;
+  assert.deepEqual([result.stalled, result.media, muse.prompts, muse.loads], [true, [], 1, 4]);
+  assert.ok(took > 21_000 && took < 40_000, `${took} ms`);
+});
+
+for (const scenario of ['slowButAlive', 'resumesLate']) {
+  test(`lượt chậm nhưng còn sống thì không bị bỏ (${scenario})`, { skip }, async () => {
+    const result = await run(scenario);
+    assert.deepEqual([bodies(result), result.stalled, muse.prompts], [['final-bytes'], false, 1]);
+  });
+}
+
+test('mốc kẹt: không sớm hơn lượt tốt chậm nhất, clip dài thì chờ lâu hơn', () => {
+  Object.assign(TIMING, { stuckMs: REAL.stuckMs, stuckPerSecMs: REAL.stuckPerSecMs });
+  try {
+    assert.deepEqual([8, 15, 30].map(stuckAfterMs), [360_000, 360_000, 720_000]);
+  } finally {
+    Object.assign(TIMING, FAST);
+  }
+});
+
 test('mở thẻ hỏng thì lấy lại trong cùng cuộc chat, không gửi lại lời nhắc', { skip }, async () => {
   const result = await run('goodAfterReload');
   assert.deepEqual(bodies(result), ['final-bytes']);
@@ -138,6 +175,27 @@ test('tải lại vẫn không lấy được: lỗi riêng, có chỗ xem lại
   const text = fs.readFileSync(path.join(dir, reports.at(-1)!), 'utf8');
   assert.match(text, /readyState|"videos"/);
   assert.doesNotMatch(text, /con mèo|meo-8s|127\.0\.0\.1|abc/);
+});
+
+test('tài khoản vừa bị kẹt thì lượt làm lại sang tài khoản khác', async () => {
+  fs.mkdirSync(path.join(dataRoot, 'data'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, 'data/sessions.json'),
+    JSON.stringify(['a', 'b'].map((id) => ({ id, name: id, cookies: 'hatch_sess=x', createdAt: 1 }))),
+  );
+  const used: string[] = [];
+  const original = (museDriver as any).chat;
+  (museDriver as any).chat = async ({ sessionId }: any) => {
+    used.push(sessionId);
+    return { text: '', media: [], stalled: used.length === 1, accountId: sessionId };
+  };
+  try {
+    for (let i = 0; i < 4; i++) await musePool.chat({ prompt: 'mèo', model: 'muse-video', idem: `kẹt-${i}` } as any);
+  } finally {
+    (museDriver as any).chat = original;
+    (musePool as any).stalledAt.clear();
+  }
+  assert.ok(used.slice(1).every((id) => id !== used[0]), used.join());
 });
 
 test('lỗi lấy file: pool không đổi tài khoản, task không tự tạo lại', async () => {

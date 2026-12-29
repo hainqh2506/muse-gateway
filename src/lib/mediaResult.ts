@@ -86,6 +86,11 @@ export function dropPreviews(items: MediaItem[], asked: number | null): MediaIte
     : items;
 }
 
+/** Câu lỗi khi Muse trả lời mà không có file. Lượt bị kẹt thì không kèm lời
+ *  Muse: chữ trong đó có thể làm bộ phân loại tưởng là bị từ chối và thôi thử lại. */
+export const noMediaMessage = (result: { text: string; stalled?: boolean }) =>
+  `Muse returned no media: ${result.stalled ? 'Muse nhận việc rồi đứng yên, tải lại trang nhiều lần vẫn không có video.' : result.text.slice(0, 300)}`;
+
 /** Muse đã làm xong nhưng gateway không lấy được file. Khác với "Muse không
  *  tạo gì": tạo lại chỉ tốn thêm lượt, vì kết quả vẫn nằm trong cuộc chat. */
 export class MediaFetchError extends Error {

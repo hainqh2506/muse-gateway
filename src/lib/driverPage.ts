@@ -455,6 +455,8 @@ export const readReply = (rawPrompt: string) => {
     busy,
     waiting,
     pendingCards,
+    // Đếm cả trang, như bản chẩn đoán: khung chờ của lượt bị kẹt không nằm trong thẻ nào.
+    skeletons: document.querySelectorAll('[data-slot="skeleton"]').length,
     media,
     mediaDbg,
     rcFound: !!replyContainer,
