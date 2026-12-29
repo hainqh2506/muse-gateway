@@ -7,6 +7,8 @@ import puppeteer from 'puppeteer-core';
 import { spawnSync } from 'child_process';
 import { readJsonFile, writeJsonAtomic } from './safeJson';
 import { dataDir } from './dataDir';
+import { httpsGetViaProxy, normalizeProxyUrl } from './proxyFetch';
+import { effectiveProxy } from './settings';
 import type { CookieMap, Profile, SessionTestResult, BrowserDetection } from '@/types';
 
 const DATA_DIR = dataDir();
@@ -163,76 +165,60 @@ export function sessionUnverified(res: Pick<SessionTestResult, 'valid' | 'status
   return !res.valid && (status === 0 || status === 408 || status === 429 || status >= 500);
 }
 
-// Test session online
-export function testSessionOnline(cookieHeader: string): Promise<SessionTestResult> {
-  return new Promise((resolve) => {
-    const req = https.request({
-      hostname: 'muse.ai',
-      path: '/api/session',
-      method: 'GET',
+// Test session online (optionally through an HTTP/HTTPS/SOCKS5 proxy).
+export async function testSessionOnline(cookieHeader: string, proxyUrl?: string | null): Promise<SessionTestResult> {
+  try {
+    const res = await httpsGetViaProxy({
+      url: 'https://muse.ai/api/session',
+      proxy: proxyUrl,
       ca: trustedCAs(),
+      timeoutMs: 12000,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-        'Cookie': cookieHeader,
-        'Accept': 'application/json, text/plain, */*',
-        'Referer': 'https://muse.ai/',
+        Cookie: cookieHeader,
+        Accept: 'application/json, text/plain, */*',
+        Referer: 'https://muse.ai/',
       },
-      timeout: 10000,
-    }, (res) => {
-      let body = '';
-      res.on('data', chunk => body += chunk);
-      res.on('end', () => {
-        try {
-          if (res.statusCode === 200) {
-            const data = JSON.parse(body);
-            resolve({
-              valid: true,
-              status: res.statusCode,
-              data: {
-                status: data.status,
-                vm_id: data.vm_id,
-                vm_state: data.vm_state,
-                endpoint_url: data.endpoint_url,
-                vm_name: data.vm_name,
-                vms: data.vms || [],
-              },
-            });
-          } else {
-            resolve({
-              valid: false,
-              status: res.statusCode,
-              message: `HTTP ${res.statusCode}: Session không hợp lệ hoặc đã hết hạn.`,
-            });
-          }
-        } catch {
-          resolve({
-            valid: res.statusCode === 200,
-            status: res.statusCode,
-            message: 'Phản hồi không phải JSON hợp lệ',
-          });
-        }
-      });
     });
-
-    req.on('error', (err) => {
-      resolve({
+    try {
+      if (res.statusCode === 200) {
+        const data = JSON.parse(res.body);
+        return {
+          valid: true,
+          status: res.statusCode,
+          data: {
+            status: data.status,
+            vm_id: data.vm_id,
+            vm_state: data.vm_state,
+            endpoint_url: data.endpoint_url,
+            vm_name: data.vm_name,
+            vms: data.vms || [],
+          },
+        };
+      }
+      return {
         valid: false,
-        status: 0,
-        message: 'Lỗi kết nối tới muse.ai: ' + err.message,
-      });
-    });
-
-    req.on('timeout', () => {
-      req.destroy();
-      resolve({
-        valid: false,
-        status: 408,
-        message: 'Hết thời gian chờ phản hồi từ muse.ai (Timeout 10s)',
-      });
-    });
-
-    req.end();
-  });
+        status: res.statusCode,
+        message: `HTTP ${res.statusCode}: Session không hợp lệ hoặc đã hết hạn.`,
+      };
+    } catch {
+      return {
+        valid: res.statusCode === 200,
+        status: res.statusCode,
+        message: 'Phản hồi không phải JSON hợp lệ',
+      };
+    }
+  } catch (err: any) {
+    const msg = String(err?.message || err);
+    const isTimeout = /timeout/i.test(msg);
+    return {
+      valid: false,
+      status: isTimeout ? 408 : 0,
+      message: isTimeout
+        ? 'Hết thời gian chờ phản hồi từ muse.ai (Timeout 12s)'
+        : 'Lỗi kết nối tới muse.ai: ' + msg,
+    };
+  }
 }
 
 /** Kill browser processes still bound to a userDataDir — a previous
@@ -323,7 +309,8 @@ export async function launchBrowserWithCookies(
   const puppeteerCookies = formatCookiesForPuppeteer(cookieMap);
   let proxy: URL | null = null;
   try {
-    proxy = options.proxy ? new URL(options.proxy) : null;
+    const resolved = options.proxy === undefined ? effectiveProxy(null) : options.proxy;
+    proxy = resolved ? new URL(resolved) : null;
   } catch {}
 
   const browser = await launchWithProfileRetry({
@@ -373,7 +360,7 @@ export function getSavedSessions(): Profile[] {
 export function saveSessionProfile({ id, name, cookies, proxy }: { id?: string; name: string; cookies: string; proxy?: string | null }): Profile {
   ensureDataDir();
   const sessions = getSavedSessions();
-  const sessionId = id || 'session_' + Date.now();
+  const sessionId = id || `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const sessionName = name || 'Session ' + (sessions.length + 1);
   const existingIdx = sessions.findIndex(s => s.id === sessionId);
   const now = new Date().toISOString();
@@ -404,20 +391,7 @@ export function saveSessionProfile({ id, name, cookies, proxy }: { id?: string; 
  *  Accepts "http://host:port", "socks5://user:pass@host:1080", or bare
  *  "host:port" (treated as http). */
 export function normalizeProxy(raw: string | null | undefined): string | null {
-  const s = String(raw || '').trim();
-  if (!s) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `http://${s}`;
-  let u: URL;
-  try {
-    u = new URL(withScheme);
-  } catch {
-    throw new Error(`Proxy không hợp lệ: "${s}" — dạng đúng: http://[user:pass@]host:port hoặc socks5://host:port`);
-  }
-  if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(u.protocol)) {
-    throw new Error(`Proxy scheme "${u.protocol}" không hỗ trợ — dùng http, https, socks4 hoặc socks5`);
-  }
-  if (!u.hostname) throw new Error(`Proxy thiếu host: "${s}"`);
-  return u.toString();
+  return normalizeProxyUrl(raw);
 }
 
 /** Set/clear the egress proxy on a saved session. */
@@ -561,6 +535,15 @@ async function runLoginCapture(
   job: LoginCaptureJob,
   browserInfo: BrowserExecutableInfo,
 ): Promise<void> {
+  const targetSession = job.targetSessionId
+    ? getSavedSessions().find((s) => s.id === job.targetSessionId)
+    : undefined;
+  let proxy: URL | null = null;
+  try {
+    const rawProxy = effectiveProxy(targetSession?.proxy);
+    proxy = rawProxy ? new URL(rawProxy) : null;
+  } catch {}
+
   let browser: import('puppeteer-core').Browser | null = null;
   try {
     browser = await launchWithProfileRetry({
@@ -572,6 +555,7 @@ async function runLoginCapture(
         '--start-maximized',
         '--disable-infobars',
         '--window-name=Muse_Login_Capture',
+        ...(proxy ? [`--proxy-server=${proxy.protocol}//${proxy.host}`] : []),
       ],
       ignoreDefaultArgs: ['--enable-automation'],
     });
@@ -584,6 +568,12 @@ async function runLoginCapture(
   try {
     const pages = await browser.pages();
     const page = pages.length > 0 ? pages[0] : await browser.newPage();
+    if (proxy?.username) {
+      await page.authenticate({
+        username: decodeURIComponent(proxy.username),
+        password: decodeURIComponent(proxy.password || ''),
+      });
+    }
     // The login profile is reused across captures, so it still holds the
     // previous account's session: without a wipe the poll below sees that
     // hatch_sess at once, closes the window and re-saves the old account.

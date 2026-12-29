@@ -24,7 +24,7 @@ export async function GET(req: NextRequest, { params }: Props) {
   const caller = authorizeRequest(req, corsHeaders);
   if (caller instanceof NextResponse) return caller;
   const task = taskService.find((await params).id, caller.keyName);
-  return task ? NextResponse.json(taskView(task), { headers: corsHeaders }) : notFound();
+  return task ? NextResponse.json(taskService.view(task), { headers: corsHeaders }) : notFound();
 }
 
 export async function DELETE(req: NextRequest, { params }: Props) {
@@ -32,5 +32,5 @@ export async function DELETE(req: NextRequest, { params }: Props) {
   if (caller instanceof NextResponse) return caller;
   const task = taskService.find((await params).id, caller.keyName);
   if (!task) return notFound();
-  return NextResponse.json(taskView(taskService.cancel(task)), { headers: corsHeaders });
+  return NextResponse.json(taskService.view(taskService.cancel(task)), { headers: corsHeaders });
 }

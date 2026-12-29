@@ -14,6 +14,10 @@ import {
 } from './mediaResult.ts';
 import { baseKind, ratioFromSize, withMediaIntent } from './modelKind.ts';
 import { buildTaskPrompt, parseTaskInput, signWebhook } from './taskInput.ts';
+import { normalizeProxyUrl } from './proxyFetch.ts';
+import { buildLlmsTxt, buildSkillMd } from './agentSkill.ts';
+import { isRetryableTaskError, pickNextFairTask } from './taskQueue.ts';
+import { parseAccountBatchText } from './accountBatch.ts';
 import { mp3DurationSec } from './mp3.ts';
 import { mediaUsage, sumMediaUsage } from './usageMedia.ts';
 import { cmdMode, isCommandAllowed } from './toolBridge.ts';
@@ -453,4 +457,118 @@ test('env merge --set checks the template type and refuses secrets', () => {
   assert.throws(() => set('FLAG', '7'), /cùng loại/);
   assert.throws(() => set('API_TOKEN', 'y'), /bí mật/);
   assert.throws(() => set('NOPE', '1'), /không có trong/);
+});
+
+test('normalizeProxyUrl accepts http/https/socks5 and rejects invalid schemes', () => {
+  assert.equal(normalizeProxyUrl(''), null);
+  assert.equal(normalizeProxyUrl('127.0.0.1:8888'), 'http://127.0.0.1:8888/');
+  assert.equal(normalizeProxyUrl('socks5://u:p@1.2.3.4:1080'), 'socks5://u:p@1.2.3.4:1080');
+  assert.throws(() => normalizeProxyUrl('ftp://1.2.3.4:21'), /không hỗ trợ/);
+});
+
+test('task input supports aspect_ratio, image_url, first_frame, and named reference_images', () => {
+  const one = parseTaskInput({
+    prompt: 'A cat jumping',
+    duration: 10,
+    aspect_ratio: '9:16',
+    image_url: 'https://example.com/cat.jpg',
+    first_frame: true,
+  });
+  assert.equal(one.ok, true);
+  if (!one.ok) return;
+  assert.equal(one.input.ratio, '9:16');
+  assert.deepEqual(one.input.images, ['https://example.com/cat.jpg']);
+  assert.equal(one.input.firstFrame, true);
+  assert.match(buildTaskPrompt(one.input, 'video'), /khung hình đầu tiên/);
+
+  const multi = parseTaskInput({
+    prompt: '@meo riding @xe',
+    reference_images: [
+      { url: 'https://example.com/cat.jpg', name: 'meo' },
+      { url: 'https://example.com/bike.jpg', name: 'xe' },
+    ],
+  });
+  assert.equal(multi.ok, true);
+  if (!multi.ok) return;
+  assert.deepEqual(multi.input.imageNames, ['meo', 'xe']);
+  assert.match(buildTaskPrompt(multi.input, 'video'), /@meo.*@xe/);
+
+  // Reject duplicate names and invalid characters
+  assert.equal(
+    parseTaskInput({
+      prompt: 'test',
+      reference_images: [
+        { url: 'https://example.com/a.jpg', name: 'Meo' },
+        { url: 'https://example.com/b.jpg', name: 'meo' },
+      ],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseTaskInput({
+      prompt: 'test',
+      reference_images: [{ url: 'https://example.com/a.jpg', name: 'mèo con' }],
+    }).ok,
+    false,
+  );
+});
+
+test('agent skill and llms.txt render origin and combos cleanly', () => {
+  const md = buildSkillMd('https://pool.example.com/v1/', [{ name: 'video-us', kind: 'video' }]);
+  assert.match(md, /https:\/\/pool\.example\.com\/v1/);
+  assert.match(md, /video-us/);
+  assert.match(md, /MUSE_GATEWAY_KEY/);
+  const llms = buildLlmsTxt('https://pool.example.com', [{ name: 'video-us', kind: 'video' }]);
+  assert.match(llms, /https:\/\/pool\.example\.com\/SKILL\.md/);
+  assert.match(llms, /\/v1\/uploads/);
+  assert.match(llms, /\/v1\/status/);
+});
+
+test('fair queue alternates between owners and honors per-key maxConcurrent', () => {
+  const queued = [
+    { id: 'a1', owner: 'machine-A', createdAt: 100 },
+    { id: 'a2', owner: 'machine-A', createdAt: 101 },
+    { id: 'b1', owner: 'machine-B', createdAt: 102 },
+  ];
+  const running = new Map<string, number>();
+  const limits = (owner: string) => (owner === 'machine-A' ? 1 : 2);
+
+  // First pick: oldest task (machine-A)
+  const p1 = pickNextFairTask(queued, running, limits, null);
+  assert.equal(p1?.task.id, 'a1');
+  running.set('machine-A', 1);
+
+  // Second pick: machine-A hit cap=1, so machine-B gets picked even though a2 is older
+  const remaining = queued.filter((t) => t.id !== 'a1');
+  const p2 = pickNextFairTask(remaining, running, limits, p1!.nextLastOwner);
+  assert.equal(p2?.task.id, 'b1');
+
+  // Third pick: machine-A still at cap=1 and no other owner left -> null
+  const remaining2 = remaining.filter((t) => t.id !== 'b1');
+  assert.equal(pickNextFairTask(remaining2, running, limits, p2!.nextLastOwner), null);
+});
+
+test('isRetryableTaskError retries infra/proxy errors but never policy or geo-block', () => {
+  assert.equal(isRetryableTaskError('Navigation timeout of 30000 ms exceeded'), true);
+  assert.equal(isRetryableTaskError('net::ERR_PROXY_CONNECTION_FAILED'), true);
+  assert.equal(isRetryableTaskError('Muse returned no media'), true);
+  assert.equal(isRetryableTaskError('Content violates safety policy'), false);
+  assert.equal(isRetryableTaskError('Video generation is not available in your region'), false);
+  assert.equal(isRetryableTaskError('Bị chặn vùng (geo-block)'), false);
+});
+
+test('parseAccountBatchText parses pipe-delimited email|pass|invite|cookie and raw cookies', () => {
+  const input = [
+    '# comment line',
+    'user1@example.com|pass123|INV1|datr=a; hatch_sess=sess_one; foo=1',
+    'user2@example.com|pass456|INV2|hatch_sess=sess_two',
+    'user1-dup@example.com|x|y|hatch_sess=sess_one',
+    'hatch_sess=sess_three; datr=b',
+  ].join('\n');
+  const parsed = parseAccountBatchText(input);
+  assert.deepEqual(parsed, [
+    { name: 'user1@example.com', cookies: 'datr=a; hatch_sess=sess_one; foo=1' },
+    { name: 'user2@example.com', cookies: 'hatch_sess=sess_two' },
+    { name: null, cookies: 'hatch_sess=sess_three; datr=b' },
+  ]);
 });

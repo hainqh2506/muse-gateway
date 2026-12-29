@@ -6,15 +6,15 @@ import { CookieGuideModal } from '@/components/CookieGuideModal';
 
 const GUIDE_SEEN_KEY = 'muse-cookie-guide-dismissed';
 
-/** Split pasted input into cookie strings — one account per non-empty line,
- *  deduped by hatch_sess so the same cookie pasted twice counts once. */
+/** Split pasted input into account lines — supports raw cookies OR
+ *  `email|password|invite_code|cookie` lines, deduped by hatch_sess. */
 export function splitCookieBlocks(input: string): string[] {
   const seen = new Set<string>();
   return input
     .split(/\r?\n+/)
     .map((s) => s.trim())
     .filter((s) => {
-      if (!s.includes('=')) return false;
+      if (!s || s.startsWith('#') || !s.includes('=')) return false;
       const m = s.match(/hatch_sess=([^;]+)/);
       const key = m ? m[1].trim() : s;
       if (seen.has(key)) return false;
@@ -139,13 +139,13 @@ export function AddAccountModal({
             </div>
           ) : (
             <div className="acc2-modal-body">
-              <label htmlFor="acc2-cookie" className="acc2-muted">Chuỗi cookie Muse — mỗi dòng một tài khoản</label>
+              <label htmlFor="acc2-cookie" className="acc2-muted">Chuỗi cookie Muse hoặc định dạng email|pass|invite|cookie — mỗi dòng một tài khoản</label>
               <textarea
                 id="acc2-cookie"
                 className="acc2-textarea"
                 rows={5}
                 spellCheck={false}
-                placeholder="hatch_sess=…; hatch_gw=…; datr=…"
+                placeholder="email@domain.com|pass|invite|hatch_sess=…  hoặc  hatch_sess=…; datr=…"
                 value={cookieInput}
                 onChange={(e) => onCookieChange(e.target.value)}
               />

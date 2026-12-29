@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSavedSessions, sessionUnverified, testSessionOnline, updateSessionTest } from '@/lib/museService';
+import { effectiveProxy } from '@/lib/settings';
 
-// Liveness check for a SAVED session — loads cookies by id, pings muse.ai,
-// and persists the result (lastTested/lastStatus) onto the profile so the
-// account card can show a LIVE/DEAD badge.
+// Liveness check for a SAVED session — loads cookies by id, pings muse.ai
+// through the account's effective proxy (or direct), and persists the result
+// (lastTested/lastStatus) onto the profile so the account card shows LIVE/DEAD.
 export async function POST(req: NextRequest) {
   try {
     const { id } = await req.json();
@@ -12,7 +13,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Không tìm thấy session' }, { status: 404 });
     }
 
-    const result = await testSessionOnline(session.cookies);
+    const result = await testSessionOnline(session.cookies, effectiveProxy(session.proxy));
     // No answer is not a dead login: leave the saved status alone.
     const unverified = sessionUnverified(result);
     if (!unverified) updateSessionTest(session.id, !!result.valid);

@@ -17,10 +17,19 @@ export const SOURCE_MODEL = '';
 const SEGMENT_SEC = 10;
 const RATIOS = new Set(['9:16', '16:9', '1:1', '4:3', '3:4']);
 
+export interface NamedImageRef {
+  url: string;
+  name: string;
+}
+
 export interface TaskInput {
   model: string;
   prompt: string;
   images: string[];
+  /** Optional named reference labels corresponding to the images array. */
+  imageNames?: string[];
+  /** When true (and 1 image is attached), treat that image as the first frame of the video. */
+  firstFrame?: boolean;
   durationSec: number | null;
   ratio: string | null;
   /** Images to make in this one request (1–4). Image models only. */
@@ -54,13 +63,68 @@ export function parseTaskInput(body: any): TaskInputResult {
   if (prompt.length > MAX_PROMPT_CHARS) {
     return { ok: false, message: `\`prompt\` is limited to ${MAX_PROMPT_CHARS} characters.` };
   }
-  const images = body.images ?? [];
-  if (!Array.isArray(images) || images.some((image) => typeof image !== 'string' || !image)) {
-    return { ok: false, message: '`images` must be an array of URLs or data: URLs.' };
+  // Support `images` (string[]), plus MuseAPI-style `image_url` (single string)
+  // and `reference_images` (string[] or { url, name? }[]).
+  const images: string[] = [];
+  const imageNames: string[] = [];
+  const seenNames = new Set<string>();
+
+  const singleImage = optionalString(body.image_url);
+  if (singleImage) {
+    images.push(singleImage);
+    imageNames.push('');
   }
+
+  if (body.images !== undefined) {
+    if (!Array.isArray(body.images) || body.images.some((image: unknown) => typeof image !== 'string' || !image)) {
+      return { ok: false, message: '`images` must be an array of URLs or data: URLs.' };
+    }
+    for (const img of body.images) {
+      images.push(img);
+      imageNames.push('');
+    }
+  }
+
+  if (body.reference_images !== undefined) {
+    if (!Array.isArray(body.reference_images)) {
+      return { ok: false, message: '`reference_images` must be an array of URLs or `{ url, name }` objects.' };
+    }
+    for (let i = 0; i < body.reference_images.length; i++) {
+      const item = body.reference_images[i];
+      let url: string | null = null;
+      let name = '';
+      if (typeof item === 'string') {
+        url = optionalString(item);
+      } else if (item && typeof item === 'object') {
+        url = optionalString(item.url);
+        const rawName = optionalString(item.name);
+        if (rawName) {
+          if (!/^[a-zA-Z0-9_-]{1,30}$/.test(rawName)) {
+            return {
+              ok: false,
+              message: `\`reference_images[${i}].name\` must be 1–30 ASCII letters, digits, _ or - (got "${rawName}").`,
+            };
+          }
+          const key = rawName.toLowerCase();
+          if (seenNames.has(key)) {
+            return { ok: false, message: `Duplicate reference image name: "${rawName}".` };
+          }
+          seenNames.add(key);
+          name = rawName;
+        }
+      }
+      if (!url) {
+        return { ok: false, message: `\`reference_images[${i}]\` must be a URL or \`{ url, name }\`.` };
+      }
+      images.push(url);
+      imageNames.push(name);
+    }
+  }
+
   if (images.length > MAX_TASK_IMAGES) {
     return { ok: false, message: `\`images\` is limited to ${MAX_TASK_IMAGES} items.` };
   }
+  const firstFrame = body.first_frame === true;
   const duration = body.duration ?? body.duration_sec ?? null;
   if (
     duration !== null &&
@@ -68,7 +132,7 @@ export function parseTaskInput(body: any): TaskInputResult {
   ) {
     return { ok: false, message: `\`duration\` must be a number of seconds from 1 to ${MAX_DURATION_SEC}.` };
   }
-  const ratio = optionalString(body.ratio);
+  const ratio = optionalString(body.ratio) ?? optionalString(body.aspect_ratio);
   if (ratio && !RATIOS.has(ratio)) {
     return { ok: false, message: `\`ratio\` must be one of ${[...RATIOS].join(', ')}.` };
   }
@@ -96,6 +160,8 @@ export function parseTaskInput(body: any): TaskInputResult {
       model: optionalString(body.model) ?? (sourceTask ? SOURCE_MODEL : 'muse-video'),
       prompt,
       images,
+      imageNames: imageNames.some(Boolean) ? imageNames : undefined,
+      firstFrame,
       durationSec: duration === null ? null : Math.round(duration),
       ratio,
       count,
@@ -124,25 +190,41 @@ export function buildTaskPrompt(
     voice = null,
     language = null,
     speed = null,
-  }: Pick<TaskInput, 'prompt' | 'durationSec' | 'ratio'> & Partial<Pick<TaskInput, 'count' | 'voice' | 'language' | 'speed'>>,
+    imageNames,
+    firstFrame = false,
+    images,
+  }: Pick<TaskInput, 'prompt' | 'durationSec' | 'ratio'> &
+    Partial<Pick<TaskInput, 'count' | 'voice' | 'language' | 'speed' | 'imageNames' | 'firstFrame' | 'images'>>,
   kind: ModelKind,
 ): string {
   // For a voice model the prompt is the text to read aloud.
   if (kind === 'audio') return buildSpeechPrompt(prompt, { voice, language, speed });
+  const namedNotes =
+    imageNames && imageNames.some(Boolean)
+      ? ` (Ảnh tham chiếu theo thứ tự đính kèm: ${imageNames
+          .map((n, idx) => (n ? `ảnh ${idx + 1} là @${n}` : null))
+          .filter(Boolean)
+          .join(', ')})`
+      : '';
   const shape = ratio ? ` tỷ lệ khung hình ${ratio}` : '';
   if (kind === 'image') {
     // Several images ride one message — Muse returns them together, so N
     // pictures cost one round trip instead of N.
-    if (count > 1) return `Tạo ${count} ảnh khác nhau${shape}: ${prompt}`;
-    return ratio ? `Tạo ảnh${shape}: ${prompt}` : prompt;
+    if (count > 1) return `Tạo ${count} ảnh khác nhau${shape}: ${prompt}${namedNotes}`;
+    return ratio ? `Tạo ảnh${shape}: ${prompt}${namedNotes}` : `${prompt}${namedNotes}`;
   }
-  if (kind !== 'video' || (!durationSec && !ratio)) return prompt;
+  if (kind !== 'video') return `${prompt}${namedNotes}`;
+  const firstFrameNote =
+    firstFrame && (images?.length ?? 0) === 1
+      ? ' Sử dụng ảnh đính kèm làm khung hình đầu tiên của video.'
+      : '';
+  if (!durationSec && !ratio && !firstFrameNote && !namedNotes) return prompt;
   const length = durationSec ? ` ${durationSec} giây` : '';
   const stitch =
     durationSec && durationSec > SEGMENT_SEC
       ? ` Video gồm các đoạn ~10 giây tạo nối tiếp liền mạch, ghép lại thành MỘT video duy nhất dài đủ ${durationSec} giây — không được trả về chỉ 10 giây.`
       : '';
-  return `Tạo video${length}${shape}: ${prompt}${stitch}`;
+  return `Tạo video${length}${shape}: ${prompt}${firstFrameNote}${namedNotes}${stitch}`;
 }
 
 /** Value of X-Muse-Signature: HMAC-SHA256 of the raw request body. */

@@ -1,9 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { findSessionByCookies, getSavedSessions, saveSessionProfile } from '@/lib/museService';
+import { deleteSessionProfile, findSessionByCookies, getSavedSessions, saveSessionProfile } from '@/lib/museService';
+import { musePool } from '@/lib/musePool';
 
 export async function GET() {
   const sessions = getSavedSessions();
   return NextResponse.json(sessions);
+}
+
+export async function DELETE(req: NextRequest) {
+  const deadOnly = req.nextUrl.searchParams.get('dead') === '1';
+  if (!deadOnly) {
+    return NextResponse.json({ error: 'Use ?dead=1 to delete expired sessions.' }, { status: 400 });
+  }
+  const dead = getSavedSessions().filter((s) => s.lastStatus === 'invalid');
+  for (const s of dead) {
+    deleteSessionProfile(s.id);
+    musePool.removeAccountFromCombos(s.id);
+  }
+  return NextResponse.json({ removed: dead.length });
 }
 
 export async function POST(req: NextRequest) {

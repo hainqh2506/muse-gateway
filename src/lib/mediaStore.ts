@@ -18,9 +18,10 @@ export const MEDIA_DIR = dataPath('media');
 //                          once, disk stays near-empty)
 //   MUSE_MEDIA_GRACE_MIN   grace window after first serve (default 60 min)
 const FRAME_TTL_MS = 24 * 60 * 60 * 1000;                                   // upload temps: 1 day
+export const UPLOAD_TTL_MS = 72 * 60 * 60 * 1000;                           // /v1/uploads refs: 72 hours
 // A week: the sweep runs on the next save, so after a quiet spell one new
 // render used to wipe everything older than two days at once.
-const MEDIA_TTL_MS = (Number(process.env.MUSE_MEDIA_TTL_HOURS) || 168) * 3600_000;
+export const MEDIA_TTL_MS = (Number(process.env.MUSE_MEDIA_TTL_HOURS) || 168) * 3600_000;
 // 20GB: a week of renders, videos included (a 10s clip is 10–20MB), so the
 // size cap doesn't evict files before MUSE_MEDIA_TTL_HOURS does.
 const MAX_TOTAL_BYTES = (Number(process.env.MUSE_MEDIA_MAX_MB) || 20480) * 1024 * 1024;
@@ -69,7 +70,11 @@ export function sweepMediaDir(force = false): void {
     const victims: typeof entries = [];
     let total = 0;
     for (const e of entries) {
-      const ttl = e.n.startsWith('frame-') ? FRAME_TTL_MS : MEDIA_TTL_MS;
+      const ttl = e.n.startsWith('frame-')
+        ? FRAME_TTL_MS
+        : e.n.startsWith('upload-')
+          ? UPLOAD_TTL_MS
+          : MEDIA_TTL_MS;
       const served = servedAt.get(e.n);
       const pastGrace = served !== undefined && now - served > SERVE_GRACE_MS;
       if (now - e.mtime > ttl || pastGrace) {

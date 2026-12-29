@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { readJsonFile, writeJsonAtomic } from './safeJson';
 import { dataPath } from './dataDir';
+import { normalizeProxyUrl } from './proxyFetch';
 
 // App-level settings persisted to data/settings.json.
 // `hasPassword` reports whether the dashboard still uses an insecure default
@@ -41,6 +42,10 @@ export interface AppSettings {
   /** Comma-separated Telegram chat IDs allowed to use the bot. Empty =
    *  anyone who finds the bot can use it. */
   telegramAllowedChats: string;
+  /** Default egress proxy (http/https/socks5) applied to accounts without
+   *  their own per-account proxy, and to the login-capture browser. Useful
+   *  when video generation is geo-restricted in the host region. */
+  defaultProxy: string;
 }
 
 const SETTINGS_FILE = dataPath('settings.json');
@@ -60,6 +65,7 @@ const DEFAULTS: AppSettings = {
   telegramRatio: '9:16',
   telegramDurationSec: 10,
   telegramAllowedChats: '',
+  defaultProxy: '',
 };
 
 class SettingsService {
@@ -82,7 +88,11 @@ class SettingsService {
 
   get(): AppSettings {
     this.load();
-    return { ...this.settings };
+    const envProxy = (process.env.MUSE_DEFAULT_PROXY || '').trim();
+    return {
+      ...this.settings,
+      defaultProxy: this.settings.defaultProxy || envProxy,
+    };
   }
 
   /** Lazily mint (or return) the remote-dashboard unlock token. Called when
@@ -123,6 +133,9 @@ class SettingsService {
     if (patch.lanesMode === 'auto' || patch.lanesMode === 'manual') {
       this.settings.lanesMode = patch.lanesMode;
     }
+    if (typeof patch.defaultProxy === 'string') {
+      this.settings.defaultProxy = normalizeProxyUrl(patch.defaultProxy) ?? '';
+    }
     this.save();
     return this.get();
   }
@@ -131,3 +144,12 @@ class SettingsService {
 const g = globalThis as unknown as { settingsService: SettingsService };
 export const settingsService = g.settingsService || new SettingsService();
 g.settingsService = settingsService;
+
+/** Resolve the effective egress proxy for an account: its own proxy if set,
+ *  otherwise the global defaultProxy from Settings or MUSE_DEFAULT_PROXY in .env. */
+export function effectiveProxy(sessionProxy?: string | null): string | null {
+  const own = (sessionProxy || '').trim();
+  if (own) return own;
+  const def = (settingsService.get().defaultProxy || process.env.MUSE_DEFAULT_PROXY || '').trim();
+  return def || null;
+}

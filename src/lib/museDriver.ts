@@ -3,7 +3,7 @@ import type { Browser, BrowserContext, Page } from 'puppeteer-core';
 import fs from 'fs';
 import path from 'path';
 import { getBrowserExecutable, getSavedSessions, parseCookieString, formatCookiesForPuppeteer, launchChrome } from './museService';
-import { settingsService } from './settings';
+import { effectiveProxy, settingsService } from './settings';
 import { parseCommandRequests, isCommandAllowed, runLocalCommand } from './toolBridge';
 import './logBuffer';
 import { MEDIA_DIR, persistMediaFile } from './mediaStore';
@@ -257,7 +257,7 @@ class MuseDriverService {
   /** Strip credentials from a proxy URL — Chrome's --proxy-server takes
    *  host:port only; auth goes through page.authenticate. */
   private proxyKey(session: Profile): string {
-    const raw = (session.proxy || '').trim();
+    const raw = effectiveProxy(session.proxy) || '';
     if (!raw) return '';
     try {
       const u = new URL(raw);
@@ -362,7 +362,8 @@ class MuseDriverService {
     // Authenticated proxy — credentials live in the URL, Chrome prompts per
     // page; answer them once at page level.
     try {
-      const u = session.proxy ? new URL(session.proxy) : null;
+      const resolved = effectiveProxy(session.proxy);
+      const u = resolved ? new URL(resolved) : null;
       if (u?.username) {
         await page.authenticate({
           username: decodeURIComponent(u.username),
@@ -540,7 +541,7 @@ class MuseDriverService {
         // follow-up prompts and must not re-send the bridge frame.
         const result = await this.sendAndAwaitReply(page, toSend, signal, (d) => {
           buffered += d;
-        }, round === 0 ? images : undefined, !!(resume && round === 0), requestedSec, outputKind !== 'chat', topUpFor || expectedImages);
+        }, round === 0 ? images : undefined, !!(resume && round === 0), requestedSec, outputKind !== 'chat', topUpFor || expectedImages, outputKind === 'video');
 
         if (topUpFor) {
           // Keep the first round's caption as the reply; only add pictures.
@@ -1067,7 +1068,8 @@ class MuseDriverService {
     resume = false,
     requestedSec: number | null = null,
     wantsMedia = false,
-    expectedImages = 1
+    expectedImages = 1,
+    isVideo = false
   ): Promise<ChatResult> {
     try {
       console.log('[MuseDriver] Sending clean prompt to Muse:', cleanPrompt.slice(0, 100));
@@ -1361,7 +1363,9 @@ class MuseDriverService {
         60000,
         Number(process.env.MUSE_LONG_RENDER_GRACE_MS) || 300000
       );
-      const graceMs = requestedSec ? longRenderGraceMs : MEDIA_GRACE_MS;
+      // Videos (even 8-10s clips) routinely render for 2-4 minutes after Muse's
+      // opening "Đang tạo video..." line with the page appearing idle in between.
+      const graceMs = requestedSec || isVideo ? longRenderGraceMs : MEDIA_GRACE_MS;
       let stableSince: number | null = null;
 
       // 3. Poll the chat column for the assistant reply that follows our bubble.

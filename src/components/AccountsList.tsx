@@ -119,12 +119,23 @@ export function AccountsList() {
     let dupes = 0;
     try {
       for (let i = 0; i < blocks.length; i++) {
-        const name = `Tài khoản ${profiles.length + i + 1}`;
+        let name = `Tài khoản ${profiles.length + i + 1}`;
+        let cookies = blocks[i];
+        if (cookies.includes('|')) {
+          const parts = cookies.split('|').map((p) => p.trim());
+          const cookieIdx = parts.findIndex((p) => /hatch_sess=/.test(p));
+          if (cookieIdx >= 0) {
+            cookies = parts.slice(cookieIdx).join('|').trim();
+            if (cookieIdx > 0 && parts[0] && !parts[0].includes('=')) {
+              name = parts[0];
+            }
+          }
+        }
         try {
           const res = await fetch('/api/sessions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, cookies: blocks[i] }),
+            body: JSON.stringify({ name, cookies }),
           });
           const j = await res.json();
           if (j.deduped) {

@@ -354,7 +354,7 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
         if (!res.ok) return [];
         const data = await safeJson(res);
         if (typeof data.requireAuth === 'boolean') setRequireApiKey(data.requireAuth);
-        return (data.keys || []).map((k: { id: string; name: string; key: string; enabled?: boolean; createdAt: number; lastUsedAt?: number; access?: KeyAccess }) => ({
+        return (data.keys || []).map((k: { id: string; name: string; key: string; enabled?: boolean; createdAt: number; lastUsedAt?: number; access?: KeyAccess; maxConcurrent?: number; stats?: EndpointKey['stats'] }) => ({
           id: k.id,
           name: k.name,
           key: k.key, // masked server-side
@@ -362,6 +362,8 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
           createdAt: k.createdAt,
           lastUsedAt: k.lastUsedAt,
           access: k.access,
+          maxConcurrent: k.maxConcurrent,
+          stats: k.stats,
         }));
       };
 
@@ -781,6 +783,42 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
     }
   };
 
+  const handleUpdateMaxConcurrent = async (id: string, maxConcurrent: number) => {
+    try {
+      const res = await fetch('/api/keys', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, maxConcurrent }),
+      });
+      if (res.ok) {
+        setKeys((prev) => prev.map((k) => (k.id === id ? { ...k, maxConcurrent: maxConcurrent > 0 ? maxConcurrent : undefined } : k)));
+      }
+    } catch {}
+  };
+
+  const handleCreateVideoKey = async () => {
+    const label = `video-pool-${new Date().toTimeString().slice(0, 5).replace(':', '')}`;
+    try {
+      const res = await fetch('/api/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: label }),
+      });
+      const data = await safeJson(res);
+      if (res.ok && data.id) {
+        await fetch('/api/keys', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: data.id, access: { restricted: true, allow: ['muse-video'] } }),
+        });
+        setCreatedKey(data.key as string);
+        await fetchData();
+      }
+    } catch (error) {
+      console.log('Error creating video-only key:', error);
+    }
+  };
+
   // ─── API key handlers (muse /api/keys)
   const handleCreateKey = async () => {
     if (!newKeyName.trim()) return;
@@ -966,6 +1004,23 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
   }
 
   const currentEndpoint = baseUrl;
+  const agentOrigin = (() => {
+    const raw =
+      (tunnelEnabled && tunnelPublicUrl) ||
+      (tsEnabled && tsUrl) ||
+      currentEndpoint ||
+      (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:1412');
+    return raw.replace(/\/+$/, '').replace(/\/v1$/i, '');
+  })();
+
+  const handleCopyAgentSkill = async () => {
+    try {
+      const res = await fetch(`/SKILL.md?origin=${encodeURIComponent(agentOrigin)}`);
+      if (!res.ok) return;
+      const text = await res.text();
+      copyWithToast(text, 'agent_skill', 'SKILL.md cho AI agent');
+    } catch {}
+  };
   const v1 = (url: string) => `${url.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1`;
   const docsEndpoints = [
     { label: 'Local', url: currentEndpoint },
@@ -1123,6 +1178,46 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
         </div>
       </section>
 
+      {/* AI Agent Integration (SKILL.md + llms.txt) */}
+      <section className="acc2-card" aria-labelledby="con-agent-title">
+        <div className="con-card-head" style={{ alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <h2 id="con-agent-title">{t('Tích hợp bằng AI agent')}</h2>
+            <p>
+              {t('Chép một lần, dán vào agent hoặc máy khác — nó nắm đủ API tạo video, upload ảnh, chờ kết quả và tải mp4 từ pool này.')}
+            </p>
+            <div className="con-chips" style={{ marginTop: 8 }}>
+              {['Claude Code', 'Codex', 'Cursor', 'ChatGPT', 'Gemini', 'Windsurf', 'n8n / Make'].map((tool) => (
+                <span key={tool} className="con-chip">{tool}</span>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" className="acc2-btn primary" onClick={() => void handleCopyAgentSkill()}>
+              {copied === 'agent_skill' ? t('Đã chép SKILL.md') : t('Chép cho agent')}
+            </button>
+            <a
+              className="acc2-btn"
+              href={`/SKILL.md?origin=${encodeURIComponent(agentOrigin)}&download=1`}
+              download="SKILL.md"
+            >
+              {t('Tải SKILL.md')}
+            </a>
+            <a
+              className="acc2-btn"
+              href={`/llms.txt?origin=${encodeURIComponent(agentOrigin)}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              llms.txt
+            </a>
+          </div>
+        </div>
+        <div className="acc2-sub" style={{ padding: '0 20px 14px' }}>
+          {t('Base URL đang gắn sẵn trong SKILL.md:')} <code>{agentOrigin}/v1</code> · Claude Code đặt vào <code>.claude/skills/muse-gateway/SKILL.md</code>
+        </div>
+      </section>
+
       {/* Endpoint addresses */}
       <section className="acc2-card" aria-labelledby="con-ep-title">
         <div className="con-card-head">
@@ -1218,9 +1313,14 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
               {t('Bắt buộc có key — request thiếu key bị từ chối')}
             </label>
           </div>
-          <button type="button" className="acc2-btn primary" onClick={() => setShowAddModal(true)}>
-            {t('+ Tạo key')}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="acc2-btn" onClick={() => void handleCreateVideoKey()}>
+              {t('+ Key chỉ gen video')}
+            </button>
+            <button type="button" className="acc2-btn primary" onClick={() => setShowAddModal(true)}>
+              {t('+ Tạo key')}
+            </button>
+          </div>
         </div>
 
         {isRemoteHost && !requireApiKey && (
@@ -1259,9 +1359,20 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
                             {key.name}
                             {!key.isActive && <span className="acc2-pill">{t('Đã tạm dừng')}</span>}
                           </span>
+                          {key.stats && key.stats.total > 0 && (
+                            <div className="acc2-sub" style={{ marginTop: 2 }}>
+                              {key.stats.succeeded}/{key.stats.total} OK
+                              {(key.stats.running > 0 || key.stats.queued > 0) && (
+                                <> · {key.stats.running} chạy / {key.stats.queued} chờ</>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td><code className="con-key-value">{shown ? (revealedKeys[key.id] || key.key) : key.key}</code></td>
-                        <td className={restrictedNone ? 'con-restrict-none' : 'con-dim'}>{restrictionLabel(key)}</td>
+                        <td className={restrictedNone ? 'con-restrict-none' : 'con-dim'}>
+                          {restrictionLabel(key)}
+                          {key.maxConcurrent ? ` · ≤${key.maxConcurrent} song song` : ''}
+                        </td>
                         <td className="con-dim">{new Date(key.createdAt).toLocaleDateString(dateLocale)}</td>
                         <td>
                           <div className="acc2-actions">
@@ -1310,6 +1421,31 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
                                   }
                                 })}
                               />
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+                                <label htmlFor={`con-maxc-${key.id}`} className="acc2-muted" style={{ fontSize: 13 }}>
+                                  {t('Giới hạn đồng thời (Fair Queue):')}
+                                </label>
+                                <select
+                                  id={`con-maxc-${key.id}`}
+                                  value={key.maxConcurrent ?? 0}
+                                  onChange={(e) => void handleUpdateMaxConcurrent(key.id, Number(e.target.value))}
+                                  style={{
+                                    padding: '4px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid var(--border, rgba(255,255,255,0.12))',
+                                    background: 'var(--bg-elev, rgba(255,255,255,0.04))',
+                                    color: 'inherit',
+                                    fontSize: 13,
+                                  }}
+                                >
+                                  <option value={0}>{t('Không giới hạn')}</option>
+                                  <option value={1}>1 video cùng lúc</option>
+                                  <option value={2}>2 video cùng lúc</option>
+                                  <option value={3}>3 video cùng lúc</option>
+                                  <option value={5}>5 video cùng lúc</option>
+                                  <option value={10}>10 video cùng lúc</option>
+                                </select>
+                              </div>
                               <div className="con-key-detail-actions">
                                 <button type="button" className="acc2-btn small" onClick={() => requestToggleKey(key)}>
                                   {key.isActive ? t('Tạm dừng key') : t('Bật lại key')}

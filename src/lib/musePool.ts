@@ -5,7 +5,7 @@ import { readJsonFile, writeJsonAtomic } from './safeJson';
 import { dataPath } from './dataDir';
 import { getSavedSessions, sessionUnverified, testSessionOnline, updateSessionTest } from './museService';
 import { museDriver } from './museDriver';
-import { settingsService } from './settings';
+import { effectiveProxy, settingsService } from './settings';
 import './logBuffer';
 import type { Profile } from '@/types';
 import { baseKind, isModelKind, withMediaIntent, type ModelKind } from './modelKind';
@@ -92,7 +92,7 @@ const POOL_FILE = dataPath('pool.json');
 const USAGE_FILE = dataPath('usage.jsonl');
 const COOLDOWN_MAX_MS = 60 * 60 * 1000; // quota: 1h
 const COOLDOWN_AUTH_MS = 24 * 60 * 60 * 1000; // auth/dead cookie: 24h
-const COOLDOWN_PROXY_AUTH_MS = 30 * 60 * 1000; // suspected dead, can't probe through its proxy
+const COOLDOWN_GEO_MS = 15 * 60 * 1000; // region-restricted / geo-block: 15m
 const MAX_ACCOUNTS_PER_REQUEST = 8;
 // When every account is resting, wait this long for the first one to come
 // back instead of failing the request (and the whole client queue) at once.
@@ -142,17 +142,16 @@ class MusePoolService {
     h.unref?.();
   }
 
-  /** Cheap liveness probe for cooling accounts — pure HTTPS, no browser.
-   *  A session that answers 200 gets reset back into the pool; a dead one
-   *  gets lastStatus=invalid so the UI shows DEAD and prompts re-login.
-   *  Proxied accounts are skipped (the probe can't tunnel through them). */
+  /** Cheap liveness probe for cooling accounts — pure HTTPS (direct or via
+   *  the account's effective proxy), no browser. A session that answers 200
+   *  gets reset back into the pool; a dead one gets lastStatus=invalid so
+   *  the UI shows DEAD and prompts re-login. */
   private async healTick(): Promise<void> {
     try {
       if (!settingsService.get().autoHealEnabled) return;
       const now = Date.now();
       const sessions = getSavedSessions();
       for (const s of sessions) {
-        if (s.proxy) continue;
         const st = this.statsFor(s.id);
         if (!st.enabled || st.cooldownUntil <= now) continue;
         if (st.lastHealCheck && now - st.lastHealCheck < HEAL_RECHECK_MS) continue;
@@ -160,7 +159,7 @@ class MusePoolService {
         st.lastHealCheck = now;
         this.setStats(s.id, st);
 
-        const res = await testSessionOnline(s.cookies);
+        const res = await testSessionOnline(s.cookies, effectiveProxy(s.proxy));
         if (res.valid) {
           this.resetAccount(s.id);
           updateSessionTest(s.id, true);
@@ -404,7 +403,7 @@ class MusePoolService {
   }
 
   // Classify the failure to decide how long the account sits out.
-  private classifyError(err: any): 'auth' | 'quota' | 'transient' | 'infra' {
+  private classifyError(err: any): 'auth' | 'quota' | 'geo' | 'transient' | 'infra' {
     const msg = String(err?.message || err || '').toLowerCase();
     // Our own browser failing (crashed tab, detached frame, upload that
     // didn't settle) says nothing about the Muse account. Checked first: the
@@ -415,6 +414,12 @@ class MusePoolService {
       )
     )
       return 'infra';
+    if (
+      /not available in your (region|country|area|location)|unavailable in your (region|country)|unsupported (region|country)|region.?restrict|geo.?block|không khả dụng tại (khu vực|quốc gia)|bị hạn chế tại (vùng|khu vực|quốc gia)/.test(
+        msg
+      )
+    )
+      return 'geo';
     if (/khung chat|textarea|cookie|session|login|đăng nhập|unauthorized|401|403/.test(msg))
       return 'auth';
     // Only Muse actually saying the account is out of uses. Loose words
@@ -651,16 +656,14 @@ class MusePoolService {
     // out of uses (quota), or a confirmed dead session (auth, see below).
     // Browser hiccups and unexplained errors keep the account in rotation —
     // benching on them left one-account users locked out for no reason.
-    if (kind === 'auth' && acc.proxy) {
-      // The session probe can't go through the account's proxy, so there's
-      // no way to confirm — bench briefly instead of retrying a possibly dead
-      // session on every request.
+    if (kind === 'geo') {
       st.failCount++;
-      st.cooldownReason = 'auth';
-      st.cooldownUntil = Date.now() + COOLDOWN_PROXY_AUTH_MS;
-      st.deadCookies = cookieFingerprint(acc.cookies);
+      st.cooldownReason = 'geo';
+      st.cooldownUntil = Date.now() + COOLDOWN_GEO_MS;
+      st.lastError = `Bị chặn vùng (geo-block) — kiểm tra Proxy mặc định hoặc gắn Proxy US/SG cho tài khoản này. (${st.lastError})`;
       this.setStats(acc.id, st);
-      this.recordUsage(acc.id, acc.name, false, Date.now() - t0, opts.prompt, String(err?.message || err).slice(0, 200), opts);
+      this.recordUsage(acc.id, acc.name, false, Date.now() - t0, opts.prompt, st.lastError.slice(0, 200), opts);
+      console.warn(`[MusePool] "${acc.name}" bị chặn vùng (geo-block) → cooldown 15 phút`);
       return;
     }
     if (kind !== 'quota') {
@@ -695,7 +698,7 @@ class MusePoolService {
     if (this.probing.has(acc.id)) return;
     this.probing.add(acc.id);
     try {
-      const res = await testSessionOnline(acc.cookies);
+      const res = await testSessionOnline(acc.cookies, effectiveProxy(acc.proxy));
       if (res.valid) {
         console.log(`[MusePool] "${acc.name}" lỗi giống hết đăng nhập nhưng session vẫn sống — giữ trong pool`);
         return;

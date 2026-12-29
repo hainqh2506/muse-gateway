@@ -61,7 +61,20 @@ export function ProfilesTab({
   const toast = onToast || (() => {});
   const [keepAlive, setKeepAlive] = useState(false);
   const [keepAliveMin, setKeepAliveMin] = useState(30);
+  const [defaultProxy, setDefaultProxy] = useState('');
+  const [savedDefaultProxy, setSavedDefaultProxy] = useState('');
+  const [savingProxy, setSavingProxy] = useState(false);
+  const [checkingProxy, setCheckingProxy] = useState(false);
+  const [proxyGeo, setProxyGeo] = useState<{
+    ok: boolean;
+    ip: string | null;
+    countryCode: string | null;
+    country: string | null;
+    latencyMs: number;
+    error?: string;
+  } | null>(null);
   const [keeping, setKeeping] = useState(false);
+  const [syncingBatches, setSyncingBatches] = useState(false);
   const [importing, setImporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -106,9 +119,58 @@ export function ProfilesTab({
       .then((s) => {
         setKeepAlive(!!s.keepAliveEnabled);
         if (typeof s.keepAliveMin === 'number') setKeepAliveMin(s.keepAliveMin);
+        if (typeof s.defaultProxy === 'string') {
+          setDefaultProxy(s.defaultProxy);
+          setSavedDefaultProxy(s.defaultProxy);
+        }
       })
       .catch(() => {});
   }, []);
+
+  const saveDefaultProxy = async () => {
+    setSavingProxy(true);
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultProxy: defaultProxy.trim() }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || res.statusText);
+      const next = j.defaultProxy || '';
+      setDefaultProxy(next);
+      setSavedDefaultProxy(next);
+      setProxyGeo(null);
+      toast(next ? 'Đã lưu proxy mặc định cho cả pool' : 'Đã xoá proxy mặc định (kết nối trực tiếp)', 'success');
+    } catch (e: any) {
+      toast('Lỗi lưu proxy: ' + (e?.message || e), 'error');
+    } finally {
+      setSavingProxy(false);
+    }
+  };
+
+  const checkProxyIp = async (proxyValue?: string | null, label?: string) => {
+    setCheckingProxy(true);
+    try {
+      const res = await fetch('/api/proxy/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxy: proxyValue ?? (defaultProxy.trim() || null) }),
+      });
+      const j = await res.json();
+      if (!label) setProxyGeo(j);
+      if (j.ok) {
+        const where = [j.countryCode, j.country].filter(Boolean).join(' · ');
+        toast(`${label ? `${label}: ` : ''}${where || 'OK'} (${j.ip}) · ${j.latencyMs}ms`, 'success');
+      } else {
+        toast(`${label ? `${label}: ` : ''}Kiểm tra proxy thất bại — ${j.error || 'không kết nối được'}`, 'error');
+      }
+    } catch (e: any) {
+      toast('Lỗi kiểm tra proxy: ' + (e?.message || e), 'error');
+    } finally {
+      setCheckingProxy(false);
+    }
+  };
 
   const toggleKeepAlive = async (v: boolean) => {
     setKeepAlive(v);
@@ -139,6 +201,54 @@ export function ProfilesTab({
       toast('Lỗi keep-alive', 'error');
     } finally {
       setKeeping(false);
+    }
+  };
+
+  const syncBatches = async () => {
+    setSyncingBatches(true);
+    try {
+      const res = await fetch('/api/sessions/sync-batches', { method: 'POST' });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || res.statusText);
+      toast(
+        `Quét ${j.files?.length || 0} file .txt: thêm ${j.imported || 0}${j.updated ? ` · cập nhật ${j.updated}` : ''}${j.skipped ? ` · bỏ qua ${j.skipped} trùng` : ''}`,
+        j.imported || j.updated ? 'success' : 'info',
+      );
+      onRefresh();
+    } catch (e: any) {
+      toast('Lỗi quét batches: ' + (e?.message || e), 'error');
+    } finally {
+      setSyncingBatches(false);
+    }
+  };
+
+  const resetAllCooldowns = async () => {
+    try {
+      const res = await fetch('/api/pool', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resetAllCooldowns' }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || res.statusText);
+      toast(`Đã xoá cooldown cho ${j.reset || 0} tài khoản`, 'success');
+      void loadPool();
+    } catch (e: any) {
+      toast('Lỗi xoá cooldown: ' + (e?.message || e), 'error');
+    }
+  };
+
+  const deleteDeadAccounts = async () => {
+    if (!expired) return;
+    if (!confirm(`Xóa toàn bộ ${expired} tài khoản đã hết hạn (DEAD)?`)) return;
+    try {
+      const res = await fetch('/api/sessions?dead=1', { method: 'DELETE' });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || res.statusText);
+      toast(`Đã xóa ${j.removed || 0} tài khoản hết hạn`, 'info');
+      onRefresh();
+    } catch (e: any) {
+      toast('Lỗi xóa tài khoản hết hạn: ' + (e?.message || e), 'error');
     }
   };
 
@@ -280,6 +390,9 @@ export function ProfilesTab({
         <ActionsMenu
           title="Thao tác khác"
           items={[
+            { label: syncingBatches ? 'Đang quét batches/…' : 'Quét thư mục batches/ (.txt)', disabled: syncingBatches, onClick: () => void syncBatches() },
+            { label: 'Xoá cooldown tất cả', disabled: !cooling, onClick: () => void resetAllCooldowns() },
+            { label: `Xoá acc hết hạn (${expired})`, disabled: !expired, danger: true, onClick: () => void deleteDeadAccounts() },
             { label: keeping ? 'Đang ping…' : 'Ping giữ session ngay', disabled: keeping || !profiles.length, onClick: runKeepAliveAll },
             { label: 'Sao lưu toàn bộ (backup)', onClick: backupAll },
             { label: restoring ? 'Đang khôi phục…' : 'Khôi phục backup…', disabled: restoring, onClick: () => backupRef.current?.click() },
@@ -322,6 +435,59 @@ export function ProfilesTab({
             <input type="checkbox" checked={keepAlive} onChange={(e) => toggleKeepAlive(e.target.checked)} />
             Giữ session sống — ping mỗi {keepAliveMin} phút
           </label>
+        </section>
+
+        <section
+          className="acc2-summary"
+          aria-label="Proxy mặc định vượt chặn vùng"
+          style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 320px', minWidth: 260 }}>
+            <span className="acc2-muted" style={{ whiteSpace: 'nowrap', fontWeight: 500 }}>Proxy mặc định</span>
+            <input
+              type="text"
+              value={defaultProxy}
+              onChange={(e) => setDefaultProxy(e.target.value)}
+              placeholder="socks5://user:pass@host:1080 hoặc http://127.0.0.1:8888 (để trống = trực tiếp)"
+              style={{
+                flex: 1,
+                minWidth: 180,
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1px solid var(--border, rgba(255,255,255,0.12))',
+                background: 'var(--bg-elev, rgba(255,255,255,0.04))',
+                color: 'inherit',
+                fontSize: 13,
+                fontFamily: 'monospace',
+              }}
+            />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {proxyGeo && (
+              <span className={`acc2-pill ${proxyGeo.ok ? 'ok' : 'bad'}`}>
+                <span className="acc2-dot" />
+                {proxyGeo.ok
+                  ? `${proxyGeo.countryCode || '?'} · ${proxyGeo.ip} · ${proxyGeo.latencyMs}ms`
+                  : proxyGeo.error || 'Proxy lỗi'}
+              </span>
+            )}
+            <button
+              type="button"
+              className="acc2-btn small"
+              onClick={() => void checkProxyIp()}
+              disabled={checkingProxy}
+            >
+              {checkingProxy ? 'Đang kiểm tra…' : 'Kiểm tra IP / Vùng'}
+            </button>
+            <button
+              type="button"
+              className="acc2-btn primary small"
+              onClick={() => void saveDefaultProxy()}
+              disabled={savingProxy || defaultProxy.trim() === savedDefaultProxy}
+            >
+              {savingProxy ? 'Đang lưu…' : 'Lưu proxy'}
+            </button>
+          </div>
         </section>
 
         <section className="acc2-card" aria-label="Danh sách tài khoản">
@@ -379,7 +545,11 @@ export function ProfilesTab({
                               <div className="acc2-name" title={maskEmails ? undefined : p.name}>{maskName(p.name, maskEmails)}</div>
                               <div className="acc2-sub">
                                 {fmtChecked(p.lastTested)}
-                                {p.proxy && <span className="acc2-tag" title={p.proxy}>proxy</span>}
+                                {p.proxy ? (
+                                  <span className="acc2-tag" title={p.proxy}>proxy riêng</span>
+                                ) : savedDefaultProxy ? (
+                                  <span className="acc2-tag" title={savedDefaultProxy}>proxy chung</span>
+                                ) : null}
                               </div>
                             </div>
                           </div>
@@ -432,6 +602,7 @@ export function ProfilesTab({
                               items={[
                                 { label: 'Đổi tên…', onClick: () => onRenameProfile?.(p) },
                                 { label: p.proxy ? 'Đổi proxy…' : 'Đặt proxy…', onClick: () => void setProxy(p) },
+                                ...(p.proxy ? [{ label: 'Kiểm tra IP proxy này', onClick: () => void checkProxyIp(p.proxy, p.name) }] : []),
                                 ...(a
                                   ? [
                                       a.enabled

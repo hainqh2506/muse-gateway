@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { apiKeyService } from '@/lib/apiKeys';
+import { taskService } from '@/lib/tasks';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,9 +13,11 @@ export async function GET(req: Request) {
     if (!k) return NextResponse.json({ error: 'Key not found' }, { status: 404 });
     return NextResponse.json({ key: k.key });
   }
+  const statsMap = taskService.statsByOwner();
   const keys = apiKeyService.list().map((k) => ({
     ...k,
     key: `${k.key.slice(0, 14)}…${k.key.slice(-4)}`, // masked in list
+    stats: statsMap[k.name] ?? { total: 0, succeeded: 0, failed: 0, running: 0, queued: 0 },
   }));
   return NextResponse.json({
     keys,
@@ -52,6 +55,13 @@ export async function PATCH(req: Request) {
     }
     const k = apiKeyService.list().find((x) => x.id === id);
     return NextResponse.json({ ok: true, access: k?.access || null });
+  }
+  if (body.maxConcurrent !== undefined) {
+    if (!apiKeyService.setMaxConcurrent(id, body.maxConcurrent)) {
+      return NextResponse.json({ error: 'Key not found' }, { status: 404 });
+    }
+    const k = apiKeyService.list().find((x) => x.id === id);
+    return NextResponse.json({ ok: true, maxConcurrent: k?.maxConcurrent ?? 0 });
   }
   if (!apiKeyService.setEnabled(id, !!body.enabled)) {
     return NextResponse.json({ error: 'Key not found' }, { status: 404 });

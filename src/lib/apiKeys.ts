@@ -21,6 +21,8 @@ export interface ApiKeyRecord {
   createdAt: number;
   lastUsedAt: number;
   access?: KeyAccessRule;
+  /** Optional max concurrent running tasks for this key (0/undefined = unlimited). */
+  maxConcurrent?: number;
 }
 
 const KEYS_FILE = dataPath('keys.json');
@@ -110,6 +112,27 @@ class ApiKeyService {
     }
     this.save();
     return true;
+  }
+
+  setMaxConcurrent(id: string, maxConcurrent: number | null | undefined): boolean {
+    this.load();
+    const k = this.keys.find((x) => x.id === id);
+    if (!k) return false;
+    if (typeof maxConcurrent === 'number' && Number.isFinite(maxConcurrent) && maxConcurrent >= 1) {
+      k.maxConcurrent = Math.min(50, Math.floor(maxConcurrent));
+    } else {
+      delete k.maxConcurrent;
+    }
+    this.save();
+    return true;
+  }
+
+  /** Per-key concurrency cap by owner/key name (0 = unlimited). */
+  maxConcurrentForOwner(owner: string): number {
+    if (!owner || owner === 'open') return 0;
+    this.load();
+    const match = this.keys.find((k) => k.name === owner);
+    return match?.maxConcurrent && match.maxConcurrent > 0 ? match.maxConcurrent : 0;
   }
 
   /**

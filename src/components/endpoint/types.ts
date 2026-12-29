@@ -5,6 +5,14 @@ export interface KeyAccess {
   allow: string[];
 }
 
+export interface KeyTaskStats {
+  total: number;
+  succeeded: number;
+  failed: number;
+  running: number;
+  queued: number;
+}
+
 // Normalized view model for an API key row.
 // `key` is the masked value returned by GET /api/keys; full keys are
 // fetched lazily via GET /api/keys?reveal=<id>.
@@ -16,4 +24,6 @@ export interface EndpointKey {
   createdAt: number;
   lastUsedAt?: number;
   access?: KeyAccess;
+  maxConcurrent?: number;
+  stats?: KeyTaskStats;
 }

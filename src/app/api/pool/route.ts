@@ -13,6 +13,16 @@ export async function POST(req: NextRequest) {
       const results = await musePool.keepAliveAll();
       return NextResponse.json({ results, state: musePool.getState() });
     }
+    if (body.action === 'resetAllCooldowns') {
+      let reset = 0;
+      for (const acc of musePool.getState().accounts) {
+        if (acc.cooldownRemainingMs > 0 || acc.failCount > 0) {
+          musePool.resetAccount(acc.id);
+          reset++;
+        }
+      }
+      return NextResponse.json({ reset, state: musePool.getState() });
+    }
     return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Bad request' }, { status: 400 });
