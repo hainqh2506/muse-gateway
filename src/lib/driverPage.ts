@@ -205,7 +205,7 @@ export const readReply = (rawPrompt: string) => {
   const lines: string[] = [];
   let stop = false;
   let busy = false;
-  // Dấu hiệu yếu hơn `busy`: Muse nói là đang làm, hoặc mới có bản xem trước.
+  // Dấu hiệu yếu hơn `busy`: Muse nói bằng chữ là đang làm.
   let waiting = false;
   for (const chunk of chunks) {
     if (stop) break;
@@ -233,13 +233,13 @@ export const readReply = (rawPrompt: string) => {
     }
   }
 
-  if (
-    lines.slice(-3).some((line) =>
-      /đang (được )?(tạo|dựng|render|xử lý|ghép|kết xuất|hoàn thiện)|(sẽ|khi) (gửi|hiển thị|xuất hiện|xong|hoàn tất)|\b(generating|rendering|in progress|will appear|when it.s ready)\b/i.test(line)
-    )
-  ) {
-    waiting = true;
-  }
+  // Câu cuối là câu hỏi hoặc lời từ chối thì Muse đang đợi mình, không phải đang làm.
+  const closing = lines.slice(-3);
+  waiting =
+    closing.some((line) =>
+      /đang (được )?(tạo|dựng|render|xử lý|ghép|kết xuất|hoàn thiện)|sẽ (gửi|hiển thị|xuất hiện)|khi (nào )?(xong|hoàn tất)|\b(generating|rendering|in progress|will appear|when it.s ready)\b/i.test(line)
+    ) &&
+    !closing.some((line) => /\?\s*$|không thể|không được phép|\b(can.t|cannot|unable|won.t)\b/i.test(line));
 
   // Media attachments in the same post-bubble region: <video>,
   // <img>, <source>, downloadable <a>, and hatch data-* attributes.
@@ -334,12 +334,10 @@ export const readReply = (rawPrompt: string) => {
         cls: String(el.className).slice(0, 36),
       });
     }
-    if (!inReplyRegion(el)) continue;
-    // Video to trong câu trả lời nhưng không mang dấu "file đính kèm" là bản xem
-    // trước hoặc một đoạn đang dựng: chưa phải kết quả, nhưng là dấu hiệu Muse
-    // còn làm. Ảnh động đại diện cũng không có dấu, nhưng nhỏ.
-    if (el instanceof HTMLVideoElement && !isMediaAttachment(el) && el.offsetWidth >= 160) waiting = true;
-    if (!isMediaAttachment(el)) continue;
+    // Video không mang dấu "file đính kèm" thì bỏ qua hẳn, kể cả làm dấu hiệu:
+    // Muse luôn hiện một video trang trí 5 giây trong câu trả lời, cả khi thẻ
+    // kết quả thật đã nằm cạnh nó lẫn khi chỉ trả lời bằng chữ.
+    if (!inReplyRegion(el) || !isMediaAttachment(el)) continue;
     // A <video> with no duration is still rendering/loading.
     if (el instanceof HTMLVideoElement && !(el.duration > 0)) busy = true;
     if (attrSrc) {

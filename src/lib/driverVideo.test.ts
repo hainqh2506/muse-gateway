@@ -55,6 +55,10 @@ const SCENARIOS: Record<string, string> = {
       add('<div data-testid="hatch-chat-attachment-video" id="x"></div>'); const p = mount(document.getElementById('x'), 'preview');
       Object.defineProperty(p, 'duration', { get: () => 5 });
       setTimeout(() => showCard(good), 6000); }`,
+  // Video trang trí của Muse nằm cạnh thẻ kết quả thật.
+  decorBeside: `function onSent() { say('Xong rồi'); add('<div id="x" style="width:400px"></div>');
+      const p = mount(document.getElementById('x'), 'decor'); p.style.width = '100%'; Object.defineProperty(p, 'duration', { get: () => 5 });
+      showCard(good); }`,
   // Thẻ hỏng ở lần xem đầu, tải lại trang thì mở được.
   goodAfterReload: `function onSent() { say('Xong rồi'); showCard(null); } if (LOADS > 1) { bubble(); say('Xong rồi'); showCard(good); }`,
   neverOpens: `function onSent() { say('Xong rồi'); showCard(null); } if (LOADS > 1) { bubble(); say('Xong rồi'); showCard(null); }`,
@@ -102,6 +106,12 @@ for (const scenario of ['previewFirst', 'markedPreview']) {
     assert.deepEqual([result.mediaInfo[0].duration_sec, result.partial, muse.prompts], [8, false, 1]);
   });
 }
+
+test('có thẻ kết quả thật thì video trang trí không làm chờ thêm', { skip }, async () => {
+  const started = Date.now();
+  assert.deepEqual(bodies(await run('decorBeside')), ['final-bytes']);
+  assert.ok(Date.now() - started < 12_000);
+});
 
 test('mở thẻ hỏng thì lấy lại trong cùng cuộc chat, không gửi lại lời nhắc', { skip }, async () => {
   const result = await run('goodAfterReload');

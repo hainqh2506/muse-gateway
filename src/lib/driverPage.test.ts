@@ -153,11 +153,22 @@ test('thẻ không bao giờ tải: dừng đúng hạn, hủy được, chẩn 
   assert.ok(Date.now() - abortedAt < 3000);
 });
 
-test('bản xem trước không dấu trong câu trả lời là dấu hiệu còn làm, không phải kết quả', { skip }, async () => {
-  const got = await read(chat('<video src="blob:null/x" style="width:300px;height:200px"></video>'));
-  assert.deepEqual([got.media, got.waiting], [[], true]);
-  const avatar = await read(chat('<video src="blob:null/x" style="width:40px;height:40px"></video>'));
-  assert.deepEqual([avatar.media, avatar.waiting], [[], false]);
+// Video trang trí 5 giây Muse luôn hiện, cùng nguồn ở hai chỗ (đo từ trang thật).
+const DECOR = '<div style="position:relative;width:400px;height:300px"><video class="absolute inset-0 size-full" src="blob:null/x" style="width:100%"></video></div>';
+
+test('video trang trí không phải kết quả và không kéo dài thời gian chờ', { skip }, async () => {
+  const alone = await read(chat(DECOR));
+  assert.deepEqual([alone.media, alone.busy, alone.waiting], [[], false, false]);
+  const beside = await read(chat(DECOR + card('kq', '<span>0:08</span>')));
+  assert.deepEqual([beside.media.map((m) => m.src), beside.busy, beside.waiting], [['muse-video:kq'], false, false]);
+});
+
+test('chỉ câu nói đang làm mới được chờ thêm; từ chối và hỏi lại thì không', { skip }, async () => {
+  const say = async (text: string) => (await read(chat('').replace('Video của bạn đã xong', text) + DECOR)).waiting;
+  assert.equal(await say('Mình đang tạo video, sẽ hiển thị ở đây khi xong.'), true);
+  assert.equal(await say('Mình không thể tạo video này vì đang xử lý nội dung nhạy cảm.'), false);
+  assert.equal(await say('Trước khi tạo, bạn muốn nhân vật nào xuất hiện?'), false);
+  assert.equal(await say('Đây là video của bạn.'), false);
 });
 
 test('a check that never got an answer is not a dead login', () => {
