@@ -18,7 +18,7 @@ const { musePool } = await import('./musePool.ts');
 const { TaskService, taskService } = await import('./tasks.ts');
 const { apiKeyService } = await import('./apiKeys.ts');
 const { sweepMediaDir } = await import('./mediaStore.ts');
-const { parseTaskInput } = await import('./taskInput.ts');
+const { buildScenePrompt, parseTaskInput } = await import('./taskInput.ts');
 const { layout, mixAudio, scanClip, probeClip, formatOf, frameDiff, similarity } = await import('./videoStitch.ts');
 const { scenesToRedo } = await import('./sceneRunner.ts');
 const tasksRoute = await import('../app/v1/tasks/route.ts');
@@ -161,6 +161,10 @@ test('scenes: kiểm dữ liệu vào', () => {
     ['cut', [1, 2], 3],
   ]);
   assert.equal(ok.input.durationSec, 12);
+  const sent = (prompt: string) =>
+    buildScenePrompt({ common: '', prompt, durationSec: 4, ratio: null, roles: [], names: [], backgroundMusic: false });
+  assert.match(sent('mèo chạy'), /: mèo chạy\. Âm thanh/);
+  assert.match(sent('Mèo chạy!'), /: Mèo chạy! Âm thanh/);
 });
 
 test('làm lại một cảnh kéo theo các cảnh nối tiếp tới chỗ cut', () => {

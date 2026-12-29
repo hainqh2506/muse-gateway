@@ -392,7 +392,8 @@ export function buildScenePrompt(scene: {
   names: string[];
   backgroundMusic: boolean;
 }): string {
-  const text = [scene.common, scene.prompt].filter(Boolean).join('\n\n');
+  // Thêm dấu chấm nếu thiếu, để lời dặn phía sau không dính vào câu tả cảnh.
+  const text = [scene.common, scene.prompt].filter(Boolean).join('\n\n').replace(/[\p{L}\p{N})"”]$/u, '$&.');
   const sent = buildTaskPrompt(
     { prompt: text, durationSec: scene.durationSec, ratio: scene.ratio, roles: scene.roles, imageNames: scene.names },
     'video',
