@@ -71,7 +71,7 @@ export function isRetryableTaskError(message: string): boolean {
   ) {
     return false;
   }
-  return /timeout|econnreset|etimedout|econnrefused|socket|proxy|detached|target closed|session closed|protocol error|execution context|browser has disconnected|net::err|cooldown|tạm bận|không có tài khoản|returned no media|hết thời gian/.test(
+  return /timeout|econnreset|etimedout|econnrefused|socket|proxy|detached|target closed|session closed|protocol error|execution context|browser has disconnected|net::err|cooldown|tạm bận|không có tài khoản|returned no media|không gửi được tin lên muse|hết thời gian/.test(
     m,
   );
 }

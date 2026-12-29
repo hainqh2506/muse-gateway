@@ -36,6 +36,13 @@ export const TIMING = {
   stuckMs: 360_000,
   /** Clip dài thì chờ lâu theo: mỗi giây video xin thêm chừng này. */
   stuckPerSecMs: 24_000,
+  /** Bấm gửi rồi mà chừng này vẫn không thấy tin của mình: coi là chưa gửi. */
+  unsentMs: 60_000,
+  /** Tin có file kèm hiện lên chậm hơn: chờ thêm cho mỗi file. */
+  unsentPerFileMs: 15_000,
+  /** Trần chờ khi trang vẫn ở /thread/new: file tải mãi không xong, hoặc tin đã
+   *  hiện mà Muse không nhận. */
+  parkedMs: 300_000,
 };
 
 /** Từ lúc gửi tới lúc được coi là kẹt, theo số giây video đã xin. */

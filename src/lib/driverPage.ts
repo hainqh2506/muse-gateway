@@ -3,6 +3,18 @@
 // variables. Kept apart from the driver so it can be tested on a saved page
 // in a real browser without a Muse account (driverPage.test.ts).
 
+/** Ô soạn tin còn giữ file đính kèm: đang tải lên, hoặc chưa gửi đi. Bỏ qua ảnh
+ *  blob: trong tin đã đăng (group/msg): Muse giữ chúng cả sau khi gửi, nhận nhầm
+ *  thì lượt gửi lại thành tin chỉ có chữ. */
+export const composerHasFiles = () => {
+  let scope: Element | null = document.querySelector('textarea');
+  for (let i = 0; i < 6 && scope?.parentElement; i++) scope = scope.parentElement;
+  const files = scope?.querySelectorAll(
+    'img[src^="blob:"], video[src^="blob:"], audio[src^="blob:"], [data-hatch-image-src], [data-hatch-video-src], [data-hatch-audio-src]'
+  );
+  return Array.from(files ?? []).some((el) => !el.closest('[class*="group/msg"]'));
+};
+
 /** What Muse has answered so far to the prompt `rawPrompt`: text, media, and
  *  whether the reply still looks unfinished. */
 export const readReply = (rawPrompt: string) => {
@@ -12,26 +24,8 @@ export const readReply = (rawPrompt: string) => {
   const ta = document.querySelector('textarea') as HTMLTextAreaElement | null;
   const allEls = Array.from(document.querySelectorAll('body *')) as HTMLElement[];
 
-  const depthOf = (el: Element | null): number => {
-    let d = 0;
-    while (el && el.parentElement) { d++; el = el.parentElement; }
-    return d;
-  };
   const taAnc: Element[] = [];
   for (let n: Element | null = ta; n; n = n.parentElement) taAnc.push(n);
-  // How deep this element shares an ancestor with the composer —
-  // chat-column content scores high, side-panel content scores low.
-  const lcaScore = (el: Element): number => {
-    for (let n: Element | null = el; n; n = n.parentElement) {
-      if (taAnc.includes(n)) return depthOf(n);
-    }
-    return 0;
-  };
-  const noMatchChild = (el: Element, test: (e: Element) => boolean) =>
-    !Array.from(el.children).some(test);
-
-  const exact = (el: Element) => norm((el as HTMLElement).innerText) === target;
-  const starts = (el: Element) => norm((el as HTMLElement).innerText).startsWith(snip);
   const tailSnip = norm(rawPrompt.slice(-40));
 
   // Structural anchor: the newest user-message bubble (Tailwind
@@ -52,29 +46,15 @@ export const readReply = (rawPrompt: string) => {
     }
   }
 
+  // Muse chuyển sang địa chỉ riêng của cuộc chat ngay khi tin đầu tiên lên.
+  const parked = /\/thread\/new\b/.test(location.pathname);
+  const sendState = { posted: !!bubble, parked, messages: groups.length, path: location.pathname };
+  // Không có bong bóng của mình thì chưa có gì để gọi là câu trả lời. Đừng tìm
+  // chữ giống lời nhắc ở chỗ khác để neo tạm: chữ đó chỉ có thể nằm ngoài mọi
+  // tin nhắn (tên cuộc chat ở cột bên…), và cả khung giao diện đứng sau nó sẽ
+  // bị đọc thành câu trả lời. Every field the caller touches must exist.
   if (!bubble) {
-    let cands = allEls.filter((el) => exact(el) && noMatchChild(el, exact));
-    if (cands.length === 0) {
-      cands = allEls.filter((el) => starts(el) && noMatchChild(el, starts));
-    }
-    // Bubble not rendered yet (heavy attachments post slowly) — the
-    // caller reads result.media.length, so EVERY field it touches
-    // must exist or this early return 500s the whole request.
-    if (cands.length === 0)
-      return { reply: '', failed: false, waiting: false, media: [], mediaDbg: [], rcFound: false };
-
-    const best = Math.max(...cands.map(lcaScore));
-    const pool = cands
-      .filter((c) => lcaScore(c) === best)
-      .map((el) => ({ el, i: allEls.indexOf(el) }));
-    // Newest user bubble: closest in length to the prompt (assistant
-    // echoes are longer), ties go to the last in document order.
-    pool.sort(
-      (a, b) =>
-        Math.abs(norm(a.el.innerText).length - target.length) -
-          Math.abs(norm(b.el.innerText).length - target.length) || b.i - a.i
-    );
-    bubble = pool[0].el;
+    return { ...sendState, reply: '', failed: false, waiting: false, media: [], mediaDbg: [], rcFound: false };
   }
 
   // Composer root = the subtree containing the textarea — everything
@@ -90,7 +70,8 @@ export const readReply = (rawPrompt: string) => {
   // Assistant reply = the next group/msg container after our bubble.
   // Scope collection to it; without one, stay inside the chat column —
   // nodes sharing no ancestor with the composer are side panels
-  // (history / activity lists) and must not leak into the reply.
+  // (history / activity lists) and must not leak into the reply. Trang còn ở
+  // /thread/new thì Muse chưa trả lời gì: chữ trong cột là khung giao diện.
   const replyContainer =
     groups.find(
       (el) =>
@@ -98,7 +79,7 @@ export const readReply = (rawPrompt: string) => {
         (bubble!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
     ) || null;
   const inScope = (el: Element): boolean =>
-    replyContainer ? replyContainer.contains(el) : !!(lca && lca.contains(el));
+    replyContainer ? replyContainer.contains(el) : !parked && !!(lca && lca.contains(el));
 
   // The NEXT user turn after ours — user bubbles are the
   // right-aligned (ms-auto) group/msg containers. Anything after it
@@ -450,6 +431,7 @@ export const readReply = (rawPrompt: string) => {
     busy = true;
   }
   return {
+    ...sendState,
     reply: lines.join('\n'),
     failed,
     busy,
@@ -682,6 +664,7 @@ export const mediaDiagnostics = () => {
       spinners: document.querySelectorAll('[role="progressbar"], .animate-spin').length,
       busy: document.querySelectorAll('[aria-busy="true"]').length,
       skeletons: document.querySelectorAll('[data-slot="skeleton"]').length,
+      messages: document.querySelectorAll('[class*="group/msg"]').length,
       dialog: !!dialog,
     },
     cards: cards

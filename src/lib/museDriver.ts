@@ -10,7 +10,7 @@ import { MEDIA_DIR, persistMediaFile } from './mediaStore';
 import { mp3DurationSec } from './mp3';
 import { dataPath } from './dataDir';
 import type { OpenAIModel, Profile } from '@/types';
-import { readReply } from './driverPage';
+import { composerHasFiles, readReply } from './driverPage';
 import { pollDelayMs } from './pollPace';
 import { collectVideoCard, fetchPageFile, type PageFile, saveMediaReport, stuckAfterMs, TIMING } from './videoCard';
 import { baseKind, type ModelKind } from './modelKind';
@@ -759,7 +759,8 @@ class MuseDriverService {
     // Muse's "+" button navigates to /thread/new — direct navigation beats
     // DOM scraping entirely (sidebar/popover state differs across layouts,
     // viewports and accounts; the URL does not).
-    if (!page.url().startsWith('https://muse.ai/thread/new')) {
+    // Còn tin của lượt trước (Muse không nhận) thì cũng phải mở lại trang.
+    if (!page.url().startsWith('https://muse.ai/thread/new') || (await page.$('[class*="group/msg"]'))) {
       try {
         await page.goto('https://muse.ai/thread/new', {
           waitUntil: 'domcontentloaded',
@@ -1126,25 +1127,9 @@ class MuseDriverService {
             fs.writeFileSync(p, Buffer.from(m[2], 'base64'));
             tmpFiles.push(p);
           }
-          // Composer-local pending attachment? A blob: preview img / hatch
-          // marker inside the composer's ancestor means a resend already
-          // attached — don't stack duplicates. MUST exclude elements inside
-          // posted message bubbles (group/msg): Muse keeps blob: previews on
-          // already-sent attachments, and the widened scope can reach them —
-          // matching one fakes "already attached" and sends a TEXT-ONLY
-          // duplicate prompt (the exact bug seen in the wild).
-          const pendingProbe = `(() => {
-            const ta = document.querySelector('textarea');
-            let scope = ta;
-            for (let i = 0; i < 6 && scope && scope.parentElement; i++) scope = scope.parentElement;
-            if (!scope) return false;
-            const cands = scope.querySelectorAll('img[src^="blob:"], video[src^="blob:"], audio[src^="blob:"], [data-hatch-image-src], [data-hatch-video-src], [data-hatch-audio-src]');
-            for (const el of Array.from(cands)) {
-              if (!el.closest('[class*="group/msg"]')) return true;
-            }
-            return false;
-          })()`;
-          const already = await page.evaluate(pendingProbe);
+          // A file already pending in the composer means a resend attached it
+          // before — don't stack duplicates.
+          const already = await page.evaluate(composerHasFiles);
           let how = 'skip-pending';
           if (!already && tmpFiles.length) {
             // Debug: which file inputs exist and where do they live?
@@ -1223,7 +1208,7 @@ class MuseDriverService {
             let attached = false;
             for (let t = 0; t < polls; t++) {
               await new Promise((r) => setTimeout(r, 400));
-              if (await page.evaluate(pendingProbe)) { attached = true; break; }
+              if (await page.evaluate(composerHasFiles)) { attached = true; break; }
             }
             if (!attached && !already) {
               throw new Error(`Ảnh tham chiếu upload xong nhưng chip preview không xuất hiện sau ${Math.round((polls * 400) / 1000)}s.`);
@@ -1311,7 +1296,7 @@ class MuseDriverService {
       // — anything still there was rendered before our prompt and can never
       // belong to this reply. When resuming, media rendered so far MAY be
       // the interrupted reply's attachments — leave the set empty instead.
-      await page.evaluate((resuming: boolean) => {
+      const before = await page.evaluate((resuming: boolean) => {
         (window as any).__musePreMedia = resuming
           ? new Set()
           : new Set(
@@ -1348,6 +1333,10 @@ class MuseDriverService {
                 )
               )
             );
+        return {
+          messages: Array.from(document.querySelectorAll('[class*="group/msg"]')).filter((el) => !el.querySelector('textarea')).length,
+          path: location.pathname,
+        };
       }, alreadyPosted);
       if (alreadyPosted) {
         console.log('[MuseDriver] prompt already posted — resuming interrupted generation (no duplicate send)');
@@ -1398,6 +1387,13 @@ class MuseDriverService {
       let firstReloadAt = 0;
       let busyAt = 0;
       let stalled = false;
+      // Ô soạn tin rỗng chưa có nghĩa là tin đã lên. Tin của mình hiện ra, có
+      // thêm tin mới, hay trang đổi địa chỉ thì chắc chắn đã gửi, và giữ nguyên
+      // kết luận đó tới hết lượt.
+      const isPosted = (seen: { posted: boolean; messages: number; path: string }) =>
+        seen.posted || seen.messages > before.messages || seen.path !== before.path;
+      let postedAt = alreadyPosted ? startTime : 0;
+      const unsentMs = TIMING.unsentMs + (images?.length ?? 0) * TIMING.unsentPerFileMs;
 
       // 3. Poll the chat column for the assistant reply that follows our bubble.
       // Anchors on the actual bubble ELEMENT (exact text match, deepest node,
@@ -1410,7 +1406,30 @@ class MuseDriverService {
         if (!result) continue;
         const cleanText = result.reply ?? '';
         const media = (result.media ?? []) as MediaItem[];
-        lastDbg = { rcFound: result.rcFound, busy: result.busy, lcaCls: result.lcaCls, bubCls: result.bubCls, bubTxt: result.bubTxt, idxB: result.idxB, groupsIdx: result.groupsIdx, mediaDbg: result.mediaDbg };
+        lastDbg = { posted: result.posted, parked: result.parked, messages: result.messages, rcFound: result.rcFound, busy: result.busy, lcaCls: result.lcaCls, bubCls: result.bubCls, bubTxt: result.bubTxt, idxB: result.idxB, groupsIdx: result.groupsIdx, mediaDbg: result.mediaDbg };
+
+        if (!postedAt && isPosted(result)) postedAt = Date.now();
+        const sinceSend = Date.now() - startTime;
+        if (!postedAt && sinceSend > unsentMs) {
+          const uploading = await page.evaluate(composerHasFiles).catch(() => true);
+          if (!uploading || sinceSend > TIMING.parkedMs) {
+            // Nhìn lại lần cuối rồi mới kết luận. Không gửi lại tại chỗ: trang có
+            // thể còn giữ tin cũ và tự đẩy đi khi nối lại, thành hai lượt dựng.
+            // Ném lỗi thì trang này bị đóng (tin treo mất theo), pool thử lại
+            // trên trang mới, có trần số lần.
+            const last = await page.evaluate(readReply, cleanPrompt).catch(() => null);
+            if (last && !isPosted(last)) {
+              await saveMediaReport(page, 'Tin nhắn không lên trang sau khi gửi');
+              throw new Error(`Không gửi được tin lên Muse — sau ${Math.round(sinceSend / 1000)}s tin vẫn không hiện trong cuộc chat.`);
+            }
+          }
+        }
+        // Tin đã hiện mà Muse chưa mở cuộc chat, chưa trả lời: không rõ đã nhận
+        // hay chưa nên không gửi lại, chỉ thôi chờ sớm hơn.
+        if (wantsMedia && postedAt && result.parked && !result.rcFound && !media.length && Date.now() - postedAt > TIMING.parkedMs) {
+          console.warn('[MuseDriver] tin đã hiện nhưng trang vẫn ở /thread/new, không có trả lời — thôi chờ');
+          break;
+        }
 
         // "Delivery not confirmed" means the realtime socket dropped the send —
         // resend the prompt a limited number of times instead of waiting out.
@@ -1425,25 +1444,7 @@ class MuseDriverService {
         if (result.failed && !cleanText && !result.rcFound) {
           failedSince ??= Date.now();
           if (Date.now() - failedSince > 12000 && resends < 2) {
-            const stillUploading = await page
-              .evaluate(() => {
-                const ta = document.querySelector('textarea');
-                let scope: HTMLElement | null = ta;
-                for (let i = 0; i < 6 && scope && scope.parentElement; i++)
-                  scope = scope.parentElement;
-                if (!scope) return false;
-                const cands = scope.querySelectorAll(
-                  'img[src^="blob:"], video[src^="blob:"], audio[src^="blob:"], [data-hatch-image-src], [data-hatch-video-src], [data-hatch-audio-src]'
-                );
-                // Only composer chips count — blob: previews inside posted
-                // bubbles (group/msg) are the LAST send's attachments, not
-                // an in-flight upload.
-                for (const el of Array.from(cands)) {
-                  if (!el.closest('[class*="group/msg"]')) return true;
-                }
-                return false;
-              })
-              .catch(() => false);
+            const stillUploading = await page.evaluate(composerHasFiles).catch(() => false);
             if (stillUploading) {
               failedSince = null;
               console.log('[MuseDriver] delivery pending with attachments — waiting, not resending');
