@@ -17,6 +17,7 @@ const { NextRequest } = await import('next/server');
 const { musePool } = await import('./musePool.ts');
 const { TaskService, taskService } = await import('./tasks.ts');
 const { apiKeyService } = await import('./apiKeys.ts');
+const { usageToday } = await import('./keyQuota.ts');
 const { sweepMediaDir } = await import('./mediaStore.ts');
 const { buildScenePrompt, parseTaskInput } = await import('./taskInput.ts');
 const { layout, levelGains, mixAudio, scanClip, probeClip, formatOf, frameDiff, similarity } = await import('./videoStitch.ts');
@@ -367,6 +368,43 @@ test('làm lại một cảnh: giữ cảnh khác, việc gốc không đổi v�
     assert.match(got.body.error.message, pattern);
   }
   assert.equal((await post({ source_task: next.id, redo_scene: { index: 0 } }, { key: keyB })).status, 400);
+});
+
+test('lượt trong ngày: mỗi cảnh một clip, cảnh chưa dựng được trả lại, làm lại chỉ tính cảnh phải làm', { skip }, async () => {
+  const record = apiKeyService.create('may-c');
+  const { key, id } = record;
+  apiKeyService.setDailyLimit(id, 3);
+  const used = () => usageToday(record).used;
+  const folders = () => fs.readdirSync(path.join(root, 'data/scenes')).length + fs.readdirSync(MEDIA).length;
+  const done = (taskId: string) => until(async () => {
+    const task = (await (await taskRoute.GET(as(key), { params: Promise.resolve({ id: taskId }) })).json()) as any;
+    return isDone(task) && task;
+  });
+
+  assert.equal((await post({ scenes: [scene('a'), scene('b'), scene('c'), scene('d')] }, { key })).body.error.code, 'daily_limit');
+  assert.deepEqual([used(), calls.length], [0, 0]);
+  reply = (call, n) => {
+    if (n === 2) throw new Error('Muse returned no media: this violates our content policy');
+    return follow(call, n);
+  };
+  const first = await post({ scenes: [scene('a'), scene('b'), scene('c')] }, { key });
+  assert.deepEqual([first.status, used()], [202, 3]);
+  assert.equal((await done(first.body.id)).status, 'failed');
+  assert.equal(used(), 1); // chỉ cảnh 1 đã dựng
+
+  reply = follow;
+  const redo = { source_task: first.body.id, redo_scene: { index: 1 } };
+  assert.deepEqual((await post({ ...redo, dry_run: true }, { key })).body.redo_scenes, [1, 2]);
+  assert.equal(used(), 1);
+  const second = await post(redo, { key, idem: 'lam-lai' });
+  assert.deepEqual([second.status, used()], [202, 3]);
+  assert.equal((await done(second.body.id)).status, 'succeeded');
+  const before = folders();
+  const over = await post(redo, { key });
+  assert.deepEqual([over.status, over.body.error.code, used()], [429, 'daily_limit', 3]);
+  assert.equal(folders(), before); // bị từ chối thì không để lại file
+  assert.equal((await post(redo, { key, idem: 'lam-lai' })).status, 200);
+  assert.equal(used(), 3);
 });
 
 test('hủy giữa chừng: dừng ngay, không gửi cảnh sau', { skip }, async () => {

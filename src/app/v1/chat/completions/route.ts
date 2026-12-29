@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { musePool } from '@/lib/musePool';
 import { apiKeyService } from '@/lib/apiKeys';
+import { dailyLimitResponse } from '@/lib/apiGuard';
+import { isDailyLimitError } from '@/lib/keyQuota';
 import { isRemoteHeaders } from '@/lib/remoteDetect';
 import { extractPromptFromChatMessages } from '@/lib/promptExtractor';
 import { extractWorkspaceCwd } from '@/lib/toolBridge';
@@ -98,7 +100,8 @@ export async function POST(req: NextRequest) {
     // Image/video requests land on the dashboard's media page; a chat reply
     // that still came back with a file is recorded once it arrives.
     const kind = musePool.kindOf(model);
-    const track = () => taskService.trackChat({ model, kind, prompt: formattedPrompt, durationSec, owner: keyName, origin });
+    const keyId = apiKey === 'open' ? null : apiKey.id;
+    const track = () => taskService.trackChat({ model, kind, prompt: formattedPrompt, durationSec, owner: keyName, origin, keyId, idem });
     const tracked = kind !== 'chat' ? track() : null;
     const settle = (result: ChatResult | null, error?: string) => {
       if (!tracked) {
@@ -106,7 +109,7 @@ export async function POST(req: NextRequest) {
         return;
       }
       if (result && !req.signal.aborted) taskService.completeChat(tracked, result);
-      else taskService.failChat(tracked, error || 'The client disconnected before the result arrived.');
+      else taskService.failChat(tracked, error || 'The client disconnected before the result arrived.', req.signal.aborted);
     };
     const museMeta = (result: ChatResult) => ({
       account_id: result.accountId ?? null,
@@ -306,6 +309,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(responsePayload, { headers: corsHeaders });
   } catch (err: any) {
+    if (isDailyLimitError(err)) return dailyLimitResponse(err, corsHeaders);
     console.error('[API Completion Error]:', err);
     return NextResponse.json(
       { error: { message: err?.message || 'Internal server error', type: 'server_error' } },

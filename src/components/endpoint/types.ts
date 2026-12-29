@@ -25,5 +25,8 @@ export interface EndpointKey {
   lastUsedAt?: number;
   access?: KeyAccess;
   maxConcurrent?: number;
+  /** Trần clip mỗi ngày đặt riêng; vắng = dùng mặc định chung. */
+  dailyLimit?: number;
+  usageToday?: { used: number; limit: number; resets_at: string };
   stats?: KeyTaskStats;
 }

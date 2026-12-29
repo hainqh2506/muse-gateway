@@ -68,6 +68,7 @@ interface EndpointTabProps {
 export function EndpointTab({ onCopyText }: EndpointTabProps) {
   const { t, lang } = useT();
   const [keys, setKeys] = useState<EndpointKey[]>([]);
+  const [defaultDailyLimit, setDefaultDailyLimit] = useState(100);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
@@ -354,7 +355,8 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
         if (!res.ok) return [];
         const data = await safeJson(res);
         if (typeof data.requireAuth === 'boolean') setRequireApiKey(data.requireAuth);
-        return (data.keys || []).map((k: { id: string; name: string; key: string; enabled?: boolean; createdAt: number; lastUsedAt?: number; access?: KeyAccess; maxConcurrent?: number; stats?: EndpointKey['stats'] }) => ({
+        if (typeof data.defaultDailyLimit === 'number') setDefaultDailyLimit(data.defaultDailyLimit);
+        return (data.keys || []).map((k: { id: string; name: string; key: string; enabled?: boolean; createdAt: number; lastUsedAt?: number; access?: KeyAccess; maxConcurrent?: number; dailyLimit?: number; usageToday?: EndpointKey['usageToday']; stats?: EndpointKey['stats'] }) => ({
           id: k.id,
           name: k.name,
           key: k.key, // masked server-side
@@ -363,6 +365,8 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
           lastUsedAt: k.lastUsedAt,
           access: k.access,
           maxConcurrent: k.maxConcurrent,
+          dailyLimit: k.dailyLimit,
+          usageToday: k.usageToday,
           stats: k.stats,
         }));
       };
@@ -792,6 +796,23 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
       });
       if (res.ok) {
         setKeys((prev) => prev.map((k) => (k.id === id ? { ...k, maxConcurrent: maxConcurrent > 0 ? maxConcurrent : undefined } : k)));
+      }
+    } catch {}
+  };
+
+  /** Ô trống = null: quay về mặc định chung. */
+  const handleUpdateDailyLimit = async (id: string, text: string) => {
+    const dailyLimit = text.trim() === '' ? null : Math.max(0, Math.floor(Number(text)));
+    if (dailyLimit !== null && !Number.isFinite(dailyLimit)) return;
+    try {
+      const res = await fetch('/api/keys', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, dailyLimit }),
+      });
+      const data = await safeJson(res);
+      if (res.ok) {
+        setKeys((prev) => prev.map((k) => (k.id === id ? { ...k, dailyLimit: data.dailyLimit ?? undefined, usageToday: data.usageToday } : k)));
       }
     } catch {}
   };
@@ -1445,6 +1466,38 @@ export function EndpointTab({ onCopyText }: EndpointTabProps) {
                                   <option value={5}>5 video cùng lúc</option>
                                   <option value={10}>10 video cùng lúc</option>
                                 </select>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+                                <label htmlFor={`con-daily-${key.id}`} className="acc2-muted" style={{ fontSize: 13 }}>
+                                  {t('Số clip video mỗi ngày:')}
+                                </label>
+                                <input
+                                  id={`con-daily-${key.id}`}
+                                  key={key.dailyLimit ?? 'default'}
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  defaultValue={key.dailyLimit ?? ''}
+                                  placeholder={String(defaultDailyLimit)}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                  onBlur={(e) => {
+                                    if (e.target.value !== String(key.dailyLimit ?? '')) void handleUpdateDailyLimit(key.id, e.target.value);
+                                  }}
+                                  style={{
+                                    width: 90,
+                                    padding: '4px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid var(--border, rgba(255,255,255,0.12))',
+                                    background: 'var(--bg-elev, rgba(255,255,255,0.04))',
+                                    color: 'inherit',
+                                    fontSize: 13,
+                                  }}
+                                />
+                                <span className="acc2-muted" style={{ fontSize: 13 }}>
+                                  {key.usageToday &&
+                                    t('Hôm nay đã dùng {used}/{limit}.', { used: key.usageToday.used, limit: key.usageToday.limit || '∞' })}{' '}
+                                  {t('Trống = mặc định ({n}), 0 = không giới hạn.', { n: defaultDailyLimit || '∞' })}
+                                </span>
                               </div>
                               <div className="con-key-detail-actions">
                                 <button type="button" className="acc2-btn small" onClick={() => requestToggleKey(key)}>

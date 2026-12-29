@@ -22,6 +22,7 @@ Tài liệu này tóm tắt toàn bộ các nâng cấp đã thực hiện trên
 - **Hàng đợi FIFO thật + Fair Queue theo API Key ([src/lib/taskQueue.ts](src/lib/taskQueue.ts), [src/lib/tasks.ts](src/lib/tasks.ts)):**
   - Task mới vào nằm trạng thái `queued` (trả `queue_position`, `eta_seconds`), worker rút đúng bằng công suất pool (`eligible_accounts × lanesPerAccount`) và xoay vòng công bằng giữa các máy/key.
   - Hỗ trợ `maxConcurrent` trên từng API key (chỉnh trong Dashboard → **Connect / Endpoint** → mở rộng key), kèm thống kê `OK / tổng` và số task `chạy / chờ`.
+  - Trần clip video mỗi ngày cho từng API key: `dailyLimit` ở cùng chỗ đó, không đặt thì theo `MUSE_KEY_DAILY_LIMIT` (mặc định 100, 0 = không giới hạn). Số đếm ở `<MUSE_DATA_DIR>/data/key-usage.json`, đặt lại lúc 00:00 giờ máy chủ; vượt thì `429` `daily_limit`.
   - Task đang `queued` (không chứa ảnh in-memory) tự tiếp tục chạy sau khi gateway restart.
 - **Auto-retry thông minh:**
   - Tự retry 1 lần sang account khác khi gặp lỗi hạ tầng/proxy/timeout hoặc `Muse returned no media` (không retry lỗi vi phạm chính sách hay geo-block).

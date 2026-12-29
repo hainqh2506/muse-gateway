@@ -453,7 +453,7 @@ class MusePoolService {
   private idemInflight = new Map<string, Promise<ChatResult>>();
   private idemDone = new Map<string, { result: ChatResult; at: number }>();
   private idemSeen = new Set<string>();
-  private readonly IDEM_TTL_MS = 60 * 60 * 1000;
+  readonly IDEM_TTL_MS = 60 * 60 * 1000;
 
   async chat(opts: ChatOptions): Promise<ChatResult> {
     // The model decides the output; an image/video request must also say so

@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiKeyService } from '@/lib/apiKeys';
-import { type ApiCaller, authorizeRequest } from '@/lib/apiGuard';
+import { type ApiCaller, authorizeRequest, dailyLimitResponse } from '@/lib/apiGuard';
 import { assertDialableUrl, ImageRefError, loadImageRefs } from '@/lib/imageRefs';
+import { isDailyLimitError } from '@/lib/keyQuota';
 import { MEDIA_DIR } from '@/lib/mediaStore';
 import { musePool } from '@/lib/musePool';
 import { publicOrigin } from '@/lib/requestOrigin';
@@ -115,10 +116,11 @@ async function redoScene(req: NextRequest, caller: ApiCaller, body: any): Promis
     if (late) return late;
     const task = taskService.createRedo(
       { ...input, requestHash },
-      { owner: caller.keyName, origin: publicOrigin(req), ua: req.headers.get('user-agent'), allowPrivate: !caller.remote },
+      { owner: caller.keyName, keyId: caller.keyId, origin: publicOrigin(req), ua: req.headers.get('user-agent'), allowPrivate: !caller.remote },
     );
     return NextResponse.json(taskService.view(task), { status: 202, headers: corsHeaders });
   } catch (error: any) {
+    if (isDailyLimitError(error)) return dailyLimitResponse(error, corsHeaders);
     return invalid(error?.message || 'Không làm lại được cảnh này.');
   }
 }
@@ -199,13 +201,19 @@ export async function POST(req: NextRequest) {
   // sau khi tải xong ảnh, thay vì tạo trùng.
   const late = replay(input.idempotencyKey, caller.keyName, input.requestHash);
   if (late) return late;
-  const task = taskService.create(input, images, {
-    owner: caller.keyName,
-    origin,
-    ua: req.headers.get('user-agent'),
-    allowPrivate: !caller.remote,
-  });
-  return NextResponse.json(taskService.view(task), { status: 202, headers: corsHeaders });
+  try {
+    const task = taskService.create(input, images, {
+      owner: caller.keyName,
+      keyId: caller.keyId,
+      origin,
+      ua: req.headers.get('user-agent'),
+      allowPrivate: !caller.remote,
+    });
+    return NextResponse.json(taskService.view(task), { status: 202, headers: corsHeaders });
+  } catch (error) {
+    if (isDailyLimitError(error)) return dailyLimitResponse(error, corsHeaders);
+    throw error;
+  }
 }
 
 export async function GET(req: NextRequest) {

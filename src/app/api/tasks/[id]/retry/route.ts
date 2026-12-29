@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isDailyLimitError } from '@/lib/keyQuota';
 import { publicOrigin } from '@/lib/requestOrigin';
 import { taskService, taskView } from '@/lib/tasks';
 
@@ -10,6 +11,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!task) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
   const blocker = taskService.retryBlocker(task);
   if (blocker) return NextResponse.json({ error: blocker }, { status: 409 });
-  const next = taskService.retry(task, { origin: publicOrigin(req), ua: req.headers.get('user-agent') });
-  return NextResponse.json({ task: taskView(next) }, { status: 201 });
+  try {
+    const next = taskService.retry(task, { origin: publicOrigin(req), ua: req.headers.get('user-agent') });
+    return NextResponse.json({ task: taskView(next) }, { status: 201 });
+  } catch (error) {
+    if (isDailyLimitError(error)) return NextResponse.json({ error: error.message }, { status: 429 });
+    throw error;
+  }
 }

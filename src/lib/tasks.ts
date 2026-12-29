@@ -4,6 +4,7 @@ import path from 'node:path';
 import { dataPath } from './dataDir';
 import { apiKeyService } from './apiKeys';
 import { assertDialableUrl } from './imageRefs';
+import { type ClipCharge, returnClips, takeClips } from './keyQuota';
 import { isMediaFetchError, mediaKindOf, type MediaInfo, withOrigin, noMediaMessage } from './mediaResult';
 import { MEDIA_DIR, MEDIA_TTL_MS } from './mediaStore';
 import type { ChatResult } from './museDriver';
@@ -100,6 +101,12 @@ interface TaskRecord {
   /** Video nhiều cảnh: từng cảnh và phần thiết lập chung. */
   scenes?: SceneRecord[];
   scenePlan?: ScenePlan;
+  /** API key đã gửi việc này. Tên key trùng nhau được nên phải ghi riêng mã. */
+  keyId?: string | null;
+  /** Lượt trong ngày của key mà việc này đang giữ. */
+  charge?: ClipCharge | null;
+  /** Khoá chống trùng của lượt gọi qua chat completions. */
+  chatIdem?: string | null;
 }
 
 /** What a source_task resolves to: where to continue and what to attach. */
@@ -130,6 +137,8 @@ function localMediaFile(url: string): string | null {
 
 export interface TaskContext {
   owner: string;
+  /** API key để tính lượt trong ngày; vắng = không tính. */
+  keyId?: string | null;
   origin: string;
   ua: string | null;
   allowPrivate: boolean;
@@ -160,6 +169,21 @@ function defaultDurationSecFor(kind: ModelKind): number {
 /** Số lượt tạo còn phải chờ: số cảnh chưa xong, hoặc 1 với việc thường. */
 const scenesLeft = (task: TaskRecord) =>
   task.scenes ? task.scenes.filter((scene) => scene.status !== 'succeeded').length : 1;
+
+/** Số lượt được trả lại khi việc kết thúc: phần Muse chưa dựng ra gì. Hủy khi
+ *  đang chạy thì không trả, vì lượt đó vẫn tiếp tục bên Muse. */
+function unusedClips(task: TaskRecord, status: TaskStatus): number {
+  if (!task.charge || status === 'succeeded') return 0;
+  const rendered = (code: TaskErrorCode | null | undefined) => code === 'media_fetch_failed';
+  if (!task.scenes) {
+    if (status === 'cancelled') return task.status === 'queued' ? task.charge.clips : 0;
+    return rendered(task.errorCode ?? (task.error ? taskErrorCode(task.error) : null)) ? 0 : task.charge.clips;
+  }
+  const unbuilt = task.scenes.filter(
+    (scene) => scene.status !== 'succeeded' && !(scene.status === 'running' && status === 'cancelled') && !rendered(scene.errorCode),
+  );
+  return Math.min(task.charge.clips, unbuilt.length);
+}
 
 /** Public shape — the webhook secret, owner and origin never leave here. */
 export function taskView(task: TaskRecord, etaSeconds?: number | null, queuePosition?: number | null) {
@@ -376,13 +400,18 @@ export class TaskService {
     writeJsonAtomic(TASKS_FILE, [...this.store().values()]);
   }
 
-  private finish(task: TaskRecord, status: TaskStatus, patch: Partial<TaskRecord>) {
-    Object.assign(task, patch, { status, finishedAt: Date.now() });
+  private finish(task: TaskRecord, status: TaskStatus, patch: Partial<TaskRecord>, unused?: number) {
+    Object.assign(task, patch);
+    const { charge } = task;
+    unused ??= unusedClips(task, status);
+    if (charge && unused) task.charge = unused < charge.clips ? { ...charge, clips: charge.clips - unused } : null;
+    Object.assign(task, { status, finishedAt: Date.now() });
     if (task.webhookUrl) task.webhookStatus = 'pending';
     this.controllers.delete(task.id);
     this.pendingPayloads.delete(task.id);
     if (task.scenes) closeScenes(task.id, task.scenes);
     this.save();
+    if (charge) returnClips(charge, unused);
     if (task.scenes) this.sweepInputs();
     void this.deliverWebhook(task);
     this.scheduleDrain();
@@ -555,7 +584,9 @@ export class TaskService {
   }
 
   /** Starts a record for a media generation made through chat completions —
-   *  the caller holds the request, so it can't be cancelled or webhooked. */
+   *  the caller holds the request, so it can't be cancelled or webhooked.
+   *  Video tính lượt của key và ném `DailyLimitError` khi hết; gọi lại cùng
+   *  `idem` thì pool trả kết quả cũ nên không tính thêm. */
   trackChat(input: {
     model: string;
     kind: ModelKind;
@@ -563,7 +594,15 @@ export class TaskService {
     durationSec: number | null;
     owner: string;
     origin: string;
+    keyId?: string | null;
+    idem?: string | null;
   }): string {
+    const paid = !!input.idem && [...this.store().values()].some(
+      (t) =>
+        t.chatIdem === input.idem && t.keyId === input.keyId && !!t.charge &&
+        Date.now() - (t.finishedAt ?? Date.now()) < musePool.IDEM_TTL_MS,
+    );
+    const charge = input.kind === 'video' && !paid ? takeClips(input.keyId, 1) : null;
     const task: TaskRecord = {
       id: `task_${crypto.randomBytes(12).toString('hex')}`,
       source: 'chat',
@@ -591,6 +630,9 @@ export class TaskService {
       webhookSecret: null,
       webhookAllowPrivate: false,
       webhookStatus: null,
+      keyId: input.keyId ?? null,
+      charge,
+      chatIdem: input.idem ?? null,
     };
     this.store().set(task.id, task);
     this.save();
@@ -602,9 +644,10 @@ export class TaskService {
     if (task && !isFinished(task)) this.complete(task, result);
   }
 
-  failChat(id: string, error: string) {
+  /** `left`: bên gọi bỏ đi giữa chừng. Muse vẫn dựng tiếp nên không trả lượt. */
+  failChat(id: string, error: string, left = false) {
     const task = this.store().get(id);
-    if (task && !isFinished(task)) this.finish(task, 'failed', { error });
+    if (task && !isFinished(task)) this.finish(task, 'failed', { error }, left ? 0 : undefined);
   }
 
   find(id: string, owner: string): TaskRecord | null {
@@ -707,7 +750,24 @@ export class TaskService {
       .slice(0, limit);
   }
 
+  /** Giữ lượt trước rồi mới tạo việc; tạo không thành thì trả lại. */
+  private charged(keyId: string | null | undefined, clips: number, make: (charge: ClipCharge | null) => TaskRecord): TaskRecord {
+    const charge = takeClips(keyId, clips);
+    try {
+      return make(charge);
+    } catch (error) {
+      if (charge) returnClips(charge, charge.clips);
+      throw error;
+    }
+  }
+
+  /** Ném `DailyLimitError` khi key hết lượt trong ngày. */
   create(input: TaskInput, images: string[], context: TaskContext): TaskRecord {
+    const clips = musePool.kindOf(input.model) === 'video' ? input.scenes?.length ?? 1 : 0;
+    return this.charged(context.keyId, clips, (charge) => this.newTask(input, images, context, charge));
+  }
+
+  private newTask(input: TaskInput, images: string[], context: TaskContext, charge: ClipCharge | null): TaskRecord {
     const id = `task_${crypto.randomBytes(12).toString('hex')}`;
     const scenes = input.scenes && newScenes(input.scenes);
     const task: TaskRecord = {
@@ -750,6 +810,8 @@ export class TaskService {
         sourceTask: input.sourceTask,
       },
       requestHash: input.requestHash ?? null,
+      keyId: context.keyId ?? null,
+      charge,
       ...(scenes
         ? {
             scenes,
@@ -792,7 +854,8 @@ export class TaskService {
     return { source, redo, keep: source.scenes.map((_, i) => i).filter((i) => !redo.includes(i)) };
   }
 
-  /** Việc mới dùng lại các cảnh còn tốt của việc gốc; việc gốc không đổi. */
+  /** Việc mới dùng lại các cảnh còn tốt của việc gốc; việc gốc không đổi.
+   *  Chỉ tính lượt cho các cảnh phải làm lại. */
   createRedo(
     input: Pick<RedoInput, 'sourceTask' | 'prompt' | 'durationSec' | 'idempotencyKey' | 'webhookUrl' | 'webhookSecret'> & {
       index: number | null;
@@ -804,6 +867,16 @@ export class TaskService {
   ): TaskRecord {
     const { source, redo: needed } = this.redoPlan(input.sourceTask, context.owner, input.index);
     const redo = all ? source.scenes!.map((_, i) => i) : needed;
+    return this.charged(context.keyId, redo.length, (charge) => this.newRedo(input, context, source, redo, charge));
+  }
+
+  private newRedo(
+    input: Parameters<TaskService['createRedo']>[0],
+    context: TaskContext,
+    source: TaskRecord,
+    redo: number[],
+    charge: ClipCharge | null,
+  ): TaskRecord {
     const plan = source.scenePlan!;
     const id = `task_${crypto.randomBytes(12).toString('hex')}`;
     copySceneImages(source.id, id, plan.images);
@@ -844,6 +917,8 @@ export class TaskService {
         webhookStatus: null,
         request: { ...source.request!, durationSec, sourceTask: source.id },
         requestHash: input.requestHash ?? null,
+        keyId: context.keyId ?? null,
+        charge,
         scenes,
         // Giữ nguyên khung hình đích để cảnh cũ và cảnh mới ghép khớp nhau.
         scenePlan: { ...plan, resumes: 0, format: scenes.length === redo.length ? null : plan.format },
@@ -885,11 +960,13 @@ export class TaskService {
   retry(task: TaskRecord, context: { origin: string; ua: string | null }): TaskRecord {
     const blocker = this.retryBlocker(task);
     if (blocker || !task.request) throw new Error(blocker ?? 'Cannot retry this task.');
+    // Việc tạo trước khi có `keyId` thì chỉ còn tên key để dò.
+    const keyId = task.keyId !== undefined ? task.keyId : apiKeyService.list().find((k) => k.name === task.owner)?.id;
     if (task.scenes) {
       // Hỏng giữa chừng thì làm nốt phần dở; đã xong thì làm lại cả video.
       return this.createRedo(
         { sourceTask: task.id, index: null, prompt: null, durationSec: null, idempotencyKey: null, webhookUrl: null, webhookSecret: null },
-        { owner: task.owner, origin: context.origin, ua: context.ua, allowPrivate: task.webhookAllowPrivate },
+        { owner: task.owner, keyId, origin: context.origin, ua: context.ua, allowPrivate: task.webhookAllowPrivate },
         task.status === 'succeeded',
       );
     }
@@ -917,6 +994,7 @@ export class TaskService {
       [],
       {
         owner: task.owner,
+        keyId,
         origin: context.origin,
         ua: context.ua,
         allowPrivate: task.webhookAllowPrivate,

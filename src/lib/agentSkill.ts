@@ -43,7 +43,7 @@ Khoá API: đọc từ biến môi trường \`MUSE_GATEWAY_KEY\` (dạng \`sk-m
 ## Endpoint
 | Phương thức | Đường dẫn | Việc |
 |---|---|---|
-| GET | \`/v1/status\` | Xem số tài khoản sẵn sàng/bận/cooldown, hàng chờ và \`video_eta_seconds\` |
+| GET | \`/v1/status\` | Xem số tài khoản sẵn sàng/bận/cooldown, hàng chờ, \`video_eta_seconds\`, và \`usage_today\` của key đang gọi |
 | POST | \`/v1/uploads\` | Tải ảnh tham chiếu (multipart, trường \`file\`, JPG/PNG/WEBP/GIF ≤ 20 MB) → \`{"url", "expires_at"}\` sống 72 giờ |
 | POST | \`/v1/tasks\` | Tạo tác vụ video/ảnh/voice → \`202\` + đối tượng task (\`status: "queued"\`) |
 | GET | \`/v1/tasks/{id}\` | Xem trạng thái, \`queue_position\`, \`eta_seconds\`, và lấy \`url\` tải file khi \`succeeded\` |
@@ -113,6 +113,11 @@ Dùng khi cần video 15–60 giây liền mạch: gateway tạo lần lượt t
 - Tạo task mới dùng lại các cảnh còn tốt; task gốc không đổi. Các cảnh \`continue\` ngay sau cảnh sửa cũng phải làm lại, tới chỗ \`cut\` kế tiếp; cảnh từng hỏng hoặc đã mất file cũng vậy.
 - \`"dry_run": true\` chỉ trả \`{"redo_scenes": [1, 2], "keep_scenes": [0]}\`, không tạo gì: gọi trước để biết tốn mấy lượt. Bỏ \`dry_run\` để làm thật.
 - Mọi thiết lập khác lấy từ task gốc. Làm lại được chừng nào ảnh đầu vào còn trên gateway (bằng hạn giữ file kết quả).
+
+## Hạn mức video mỗi ngày
+- Mỗi API key có số clip video dựng được trong một ngày. Video thường tính 1; video \`scenes\` tính mỗi cảnh 1; làm lại cảnh tính số cảnh trong \`redo_scenes\` của \`dry_run\`. Gửi lại cùng \`Idempotency-Key\` không tính thêm; clip Muse không dựng được thì trả lại lượt. Ảnh, giọng, chat không tính.
+- Xem trước khi gửi lô: \`GET /v1/status\` → \`usage_today: {"used", "limit", "resets_at"}\` (\`limit: 0\` = không giới hạn).
+- Hết lượt: HTTP \`429\`, \`error.code = "daily_limit"\`, header \`Retry-After\` (giây tới lúc đặt lại). Đừng thử lại dồn dập; dừng lô, chờ tới \`resets_at\` hoặc xin tăng hạn mức. Việc đang chạy không bị ảnh hưởng.
 
 ## Luồng chuẩn (bắt buộc làm đúng)
 1. (Tuỳ chọn) Gọi \`GET /v1/status\` để biết pool còn bao nhiêu account sẵn sàng và \`video_eta_seconds\`.
@@ -226,7 +231,7 @@ export function buildLlmsTxt(rawOrigin: string, combos: SkillComboInfo[] = []): 
 - [SKILL.md](${origin}/SKILL.md): Complete integration guide for AI agents (Claude Code, Codex, Cursor, Windsurf, n8n/Make) with Python, Node.js, and cURL examples.
 
 ## Core Endpoints
-- \`GET ${base}/status\`: Pool readiness, active queue depth, and estimated video ETA.
+- \`GET ${base}/status\`: Pool readiness, active queue depth, estimated video ETA, and this key's \`usage_today\` (daily video clip quota; over it, task creation returns \`429\` \`daily_limit\` with \`Retry-After\`).
 - \`POST ${base}/uploads\`: Multipart upload (\`file\`) for reference images (JPG/PNG/WEBP/GIF <= 20 MB, 72h TTL).
 - \`POST ${base}/tasks\`: Create an async generation task (\`muse-video\`, \`muse-image\`, \`muse-voice\`, \`muse-chat\`). Supports \`Idempotency-Key\` header, \`duration\`, \`ratio\`/\`aspect_ratio\`, \`image_url\`, \`first_frame\`, \`reference_images\`, and \`webhook_url\`.
 - \`POST ${base}/tasks\` with \`scenes: [{prompt, duration, transition?: "continue"|"cut"}]\` (1-8 scenes, 4-15 s each, 4-10 s recommended): chained scenes stitched into one mp4. Redo one scene with \`source_task\` + \`redo_scene: {index, prompt?, duration?}\`; add \`dry_run: true\` to preview which scenes rerun.

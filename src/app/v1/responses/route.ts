@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { musePool } from '@/lib/musePool';
 import { apiKeyService } from '@/lib/apiKeys';
+import { dailyLimitResponse } from '@/lib/apiGuard';
+import { isDailyLimitError } from '@/lib/keyQuota';
+import type { ChatResult } from '@/lib/museDriver';
+import { taskService } from '@/lib/tasks';
 import { isRemoteHeaders } from '@/lib/remoteDetect';
 import { extractPromptFromResponseInput } from '@/lib/promptExtractor';
 import {
@@ -85,6 +89,43 @@ export async function POST(req: NextRequest) {
       (tools.length ? `${buildBridgeInstructions(tools)}\n` : '') +
       projectCtx +
       prompt;
+
+    // Model video: ghi thành việc như /v1/chat/completions, để tính lượt trong ngày của key.
+    const tracked =
+      musePool.kindOf(model) === 'video'
+        ? taskService.trackChat({
+            model,
+            kind: 'video',
+            prompt,
+            durationSec: null,
+            owner: keyName,
+            origin: publicOrigin(req),
+            keyId: apiKey === 'open' ? null : apiKey.id,
+            idem,
+          })
+        : null;
+    const left = 'The client disconnected before the result arrived.';
+    const ask = async (onChunk?: (chunk: string) => void): Promise<ChatResult> => {
+      try {
+        const result = await musePool.chat({
+          prompt: musePrompt,
+          signal: req.signal,
+          cwd,
+          model,
+          ua,
+          keyName,
+          endpoint: '/v1/responses',
+          idem,
+          onChunk,
+        });
+        if (tracked && req.signal.aborted) taskService.failChat(tracked, left, true);
+        else if (tracked) taskService.completeChat(tracked, result);
+        return result;
+      } catch (err: any) {
+        if (tracked) taskService.failChat(tracked, err?.message || left, req.signal.aborted);
+        throw err;
+      }
+    };
 
     const responseId = 'resp_' + Date.now();
     const itemId = 'item_' + Date.now();
@@ -183,39 +224,20 @@ export async function POST(req: NextRequest) {
             if (tools.length) {
               // Buffered mode: a tool-call marker must never leak as message
               // text mid-stream — output items are only emitted once known.
-              const r = await musePool.chat({
-                prompt: musePrompt,
-                signal: req.signal,
-                cwd,
-                model,
-                ua,
-                keyName,
-                endpoint: '/v1/responses',
-                idem,
-              });
+              const r = await ask();
               replyText = r.text;
               replyMedia = r.media;
             } else {
               emitMessageItemAdded();
-              const r = await musePool.chat({
-                prompt: musePrompt,
-                signal: req.signal,
-                cwd,
-                model,
-                ua,
-                keyName,
-                endpoint: '/v1/responses',
-                idem,
-                onChunk: (chunk: string) => {
-                  replyText += chunk;
-                  sendEvent('response.output_text.delta', {
-                    response_id: responseId,
-                    item_id: itemId,
-                    output_index: 0,
-                    content_index: 0,
-                    delta: chunk,
-                  });
-                },
+              const r = await ask((chunk) => {
+                replyText += chunk;
+                sendEvent('response.output_text.delta', {
+                  response_id: responseId,
+                  item_id: itemId,
+                  output_index: 0,
+                  content_index: 0,
+                  delta: chunk,
+                });
               });
               replyMedia = r.media;
             }
@@ -351,16 +373,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Synchronous (Non-streaming) response
-    const { text, media } = await musePool.chat({
-      prompt: musePrompt,
-      signal: req.signal,
-      cwd,
-      model,
-      ua,
-      keyName,
-      endpoint: '/v1/responses',
-      idem,
-    });
+    const { text, media } = await ask();
     const origin = publicOrigin(req);
     const content = media.length
       ? `${text}\n\nAttachments:\n${media.map((u) => `- ${u.startsWith('http') ? u : origin + u}`).join('\n')}`
@@ -377,6 +390,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(responsePayload, { headers: corsHeaders });
   } catch (err: any) {
+    if (isDailyLimitError(err)) return dailyLimitResponse(err, corsHeaders);
     console.error('[Responses API Error]:', err);
     return NextResponse.json(
       { error: { message: err?.message || 'Internal server error', type: 'server_error' } },

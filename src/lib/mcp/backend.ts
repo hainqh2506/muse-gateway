@@ -3,6 +3,7 @@ import path from 'node:path';
 import { apiKeyService } from '@/lib/apiKeys';
 import type { ApiCaller } from '@/lib/apiGuard';
 import { ImageRefError, loadImageRefs } from '@/lib/imageRefs';
+import { isDailyLimitError } from '@/lib/keyQuota';
 import { MEDIA_DIR } from '@/lib/mediaStore';
 import { baseKind } from '@/lib/modelKind';
 import { SUPPORTED_MODELS } from '@/lib/museDriver';
@@ -99,14 +100,20 @@ export function createMcpBackend(caller: ApiCaller, request: { origin: string; u
         if (error instanceof ImageRefError) throw new McpToolError(error.message);
         throw error;
       }
-      const task = taskService.create(input, refs, {
-        owner,
-        origin: request.origin,
-        ua: request.ua,
-        allowPrivate: !caller.remote,
-        source: 'mcp',
-      });
-      return toMcpTask(taskView(task));
+      try {
+        const task = taskService.create(input, refs, {
+          owner,
+          keyId: caller.keyId,
+          origin: request.origin,
+          ua: request.ua,
+          allowPrivate: !caller.remote,
+          source: 'mcp',
+        });
+        return toMcpTask(taskView(task));
+      } catch (error) {
+        if (isDailyLimitError(error)) throw new McpToolError(error.message);
+        throw error;
+      }
     },
 
     getTask(id) {

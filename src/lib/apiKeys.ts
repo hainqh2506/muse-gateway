@@ -23,6 +23,8 @@ export interface ApiKeyRecord {
   access?: KeyAccessRule;
   /** Optional max concurrent running tasks for this key (0/undefined = unlimited). */
   maxConcurrent?: number;
+  /** Trần số clip video mỗi ngày (0 = không giới hạn). Vắng = MUSE_KEY_DAILY_LIMIT. */
+  dailyLimit?: number;
 }
 
 const KEYS_FILE = dataPath('keys.json');
@@ -123,6 +125,17 @@ class ApiKeyService {
     } else {
       delete k.maxConcurrent;
     }
+    this.save();
+    return true;
+  }
+
+  /** Trần clip mỗi ngày; null = quay về mặc định chung. */
+  setDailyLimit(id: string, dailyLimit: number | null): boolean {
+    this.load();
+    const k = this.keys.find((x) => x.id === id);
+    if (!k) return false;
+    if (dailyLimit === null) delete k.dailyLimit;
+    else k.dailyLimit = dailyLimit;
     this.save();
     return true;
   }

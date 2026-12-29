@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { apiKeyService } from '@/lib/apiKeys';
 import { authorizeRequest } from '@/lib/apiGuard';
+import { usageToday } from '@/lib/keyQuota';
 import { musePool } from '@/lib/musePool';
 import { taskService } from '@/lib/tasks';
 
@@ -50,6 +51,8 @@ export async function GET(req: NextRequest) {
         video_eta_seconds: queue.videoEtaSeconds,
       },
       models,
+      // Chỉ số của chính key đang gọi; gọi không cần key thì không có trần.
+      ...(caller.apiKey === 'open' ? {} : { usage_today: usageToday(caller.apiKey) }),
     },
     { headers: corsHeaders },
   );

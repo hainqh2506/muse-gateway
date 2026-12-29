@@ -33,6 +33,9 @@ type DictEntry = Partial<Record<Lang, string>>;
 // ── Dictionary ──────────────────────────────────────────────────────────
 // key: Vietnamese source text used in code. vi falls back to the key itself.
 const DICT: Record<string, DictEntry> = {
+  'Số clip video mỗi ngày:': { en: 'Video clips per day:' },
+  'Hôm nay đã dùng {used}/{limit}.': { en: 'Used today: {used}/{limit}.' },
+  'Trống = mặc định ({n}), 0 = không giới hạn.': { en: 'Blank = default ({n}), 0 = unlimited.' },
   // — Chrome / shell —
   'Overview': { vi: 'Tổng quan', en: 'Overview', th: 'ภาพรวม', km: 'ទិដ្ឋភាពទូទៅ', hi: 'अवलोकन', zh: '' },
   'Accounts': { vi: 'Tài khoản', en: 'Accounts', th: 'บัญชี', km: 'គណនី', hi: 'खाते', zh: '' },

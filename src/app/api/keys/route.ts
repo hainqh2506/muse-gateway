@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { apiKeyService } from '@/lib/apiKeys';
+import { defaultDailyLimit, usageToday } from '@/lib/keyQuota';
 import { taskService } from '@/lib/tasks';
 
 export const runtime = 'nodejs';
@@ -18,9 +19,11 @@ export async function GET(req: Request) {
     ...k,
     key: `${k.key.slice(0, 14)}…${k.key.slice(-4)}`, // masked in list
     stats: statsMap[k.name] ?? { total: 0, succeeded: 0, failed: 0, running: 0, queued: 0 },
+    usageToday: usageToday(k),
   }));
   return NextResponse.json({
     keys,
+    defaultDailyLimit: defaultDailyLimit(),
     authRequired: apiKeyService.authRequired,
     requireAuth: apiKeyService.requireAuthEnabled,
   });
@@ -62,6 +65,17 @@ export async function PATCH(req: Request) {
     }
     const k = apiKeyService.list().find((x) => x.id === id);
     return NextResponse.json({ ok: true, maxConcurrent: k?.maxConcurrent ?? 0 });
+  }
+  if (body.dailyLimit !== undefined) {
+    const limit = body.dailyLimit;
+    if (limit !== null && !(Number.isInteger(limit) && limit >= 0)) {
+      return NextResponse.json({ error: 'dailyLimit phải là số nguyên từ 0 (0 = không giới hạn), hoặc null để dùng mặc định.' }, { status: 400 });
+    }
+    if (!apiKeyService.setDailyLimit(id, limit)) {
+      return NextResponse.json({ error: 'Key not found' }, { status: 404 });
+    }
+    const k = apiKeyService.list().find((x) => x.id === id)!;
+    return NextResponse.json({ ok: true, dailyLimit: k.dailyLimit ?? null, usageToday: usageToday(k) });
   }
   if (!apiKeyService.setEnabled(id, !!body.enabled)) {
     return NextResponse.json({ error: 'Key not found' }, { status: 404 });

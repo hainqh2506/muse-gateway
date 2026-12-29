@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { apiKeyService, type ApiKeyRecord } from './apiKeys';
+import type { DailyLimitError } from './keyQuota';
 import { licenseGate } from './licenseGate';
 import { isRemoteHeaders } from './remoteDetect';
 
 export interface ApiCaller {
   apiKey: ApiKeyRecord | 'open';
   keyName: string;
+  /** null khi gọi không cần key. */
+  keyId: string | null;
   remote: boolean;
 }
 
@@ -28,5 +31,12 @@ export function authorizeRequest(
       { status: 401, headers: corsHeaders },
     );
   }
-  return { apiKey, keyName: apiKey === 'open' ? 'open' : apiKey.name, remote };
+  return { apiKey, keyName: apiKey === 'open' ? 'open' : apiKey.name, keyId: apiKey === 'open' ? null : apiKey.id, remote };
 }
+
+/** 429 khi key hết lượt trong ngày. */
+export const dailyLimitResponse = (error: DailyLimitError, headers: Record<string, string>) =>
+  NextResponse.json(
+    { error: { message: error.message, type: 'rate_limit_error', code: error.code } },
+    { status: 429, headers: { ...headers, 'Retry-After': String(error.retryAfterSec) } },
+  );
