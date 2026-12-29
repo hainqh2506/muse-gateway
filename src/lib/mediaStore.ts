@@ -41,6 +41,32 @@ export function persistMediaFile(fname: string, data: Buffer): string {
   return `/api/media/${fname}`;
 }
 
+// File của video nhiều cảnh chưa ghép xong: không dọn dù hết hạn, đã tải hay
+// thư mục quá đầy. Mỗi file ghi theo mã việc đang giữ nó. Để trên globalThis vì
+// Next có thể nạp module này nhiều bản.
+const globalForMedia = globalThis as unknown as { museHeldMedia?: Map<string, string> };
+const heldMedia = (globalForMedia.museHeldMedia ??= new Map<string, string>());
+
+export const holdMedia = (fname: string, holder: string): void => void heldMedia.set(fname, holder);
+
+/** Việc `holder` xong: các file nó giữ quay về hạn dọn bình thường. */
+export function releaseMedia(holder: string): void {
+  for (const [fname, by] of heldMedia) {
+    if (by !== holder) continue;
+    heldMedia.delete(fname);
+    // Đã tải lúc còn đang giữ thì thời gian chờ dọn tính lại từ bây giờ.
+    if (servedAt.has(fname)) servedAt.set(fname, Date.now());
+  }
+}
+
+/** Đưa một file đã dựng sẵn trên đĩa vào kho media. */
+export function adoptMediaFile(fname: string, from: string): string {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  fs.renameSync(from, path.join(MEDIA_DIR, fname));
+  sweepMediaDir();
+  return `/api/media/${fname}`;
+}
+
 /** Record that a file was served — starts the ephemeral grace countdown. */
 export function markMediaServed(fname: string): void {
   if (!EPHEMERAL) return;
@@ -70,6 +96,10 @@ export function sweepMediaDir(force = false): void {
     const victims: typeof entries = [];
     let total = 0;
     for (const e of entries) {
+      if (heldMedia.has(e.n)) {
+        total += e.size;
+        continue;
+      }
       const ttl = e.n.startsWith('frame-')
         ? FRAME_TTL_MS
         : e.n.startsWith('upload-')
@@ -86,7 +116,7 @@ export function sweepMediaDir(force = false): void {
     // Still over cap → evict oldest live files until under.
     if (total > MAX_TOTAL_BYTES) {
       const live = entries
-        .filter((e) => !victims.includes(e))
+        .filter((e) => !victims.includes(e) && !heldMedia.has(e.n))
         .sort((a, b) => a.mtime - b.mtime);
       for (const e of live) {
         if (total <= MAX_TOTAL_BYTES) break;

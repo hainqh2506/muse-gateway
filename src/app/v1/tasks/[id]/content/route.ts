@@ -1,24 +1,10 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { authorizeRequest } from '@/lib/apiGuard';
-import { MEDIA_DIR, markMediaServed } from '@/lib/mediaStore';
+import { contentError, serveResult } from '@/lib/taskContent';
 import { taskService } from '@/lib/tasks';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const MIME: Record<string, string> = {
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-};
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -38,61 +24,11 @@ export async function GET(req: NextRequest, { params }: Props) {
   if (caller instanceof NextResponse) return caller;
 
   const task = taskService.find((await params).id, caller.keyName);
-  if (!task) {
-    return NextResponse.json(
-      { error: { message: 'Task not found.', type: 'not_found_error' } },
-      { status: 404, headers: corsHeaders },
-    );
-  }
+  if (!task) return contentError(404, 'not_found_error', 'Task not found.', corsHeaders);
   if (task.status !== 'succeeded') {
-    return NextResponse.json(
-      { error: { message: `Task is ${task.status}, not ready for download.`, type: 'conflict_error' } },
-      { status: 409, headers: corsHeaders },
-    );
+    return contentError(409, 'conflict_error', `Task is ${task.status}, not ready for download.`, corsHeaders);
   }
-
   const final = task.media[task.media.length - 1];
-  if (!final?.url) {
-    return NextResponse.json(
-      { error: { message: 'Task produced no downloadable file.', type: 'not_found_error' } },
-      { status: 404, headers: corsHeaders },
-    );
-  }
-
-  const match = final.url.match(/\/api\/media\/([^/?#]+)/);
-  if (!match) {
-    return NextResponse.redirect(final.url, 302);
-  }
-
-  const name = decodeURIComponent(match[1]);
-  if (!name || name !== path.basename(name)) {
-    return NextResponse.json(
-      { error: { message: 'Invalid media filename.', type: 'not_found_error' } },
-      { status: 404, headers: corsHeaders },
-    );
-  }
-
-  const filePath = path.join(MEDIA_DIR, name);
-  if (!fs.existsSync(filePath)) {
-    return NextResponse.json(
-      { error: { message: 'File has expired and was removed from storage.', type: 'expired_error' } },
-      { status: 410, headers: corsHeaders },
-    );
-  }
-
-  const data = fs.readFileSync(filePath);
-  const ext = path.extname(name).toLowerCase();
-  const contentType = MIME[ext] || 'application/octet-stream';
-  markMediaServed(name);
-
-  return new NextResponse(data, {
-    status: 200,
-    headers: {
-      ...corsHeaders,
-      'Content-Type': contentType,
-      'Content-Length': String(data.length),
-      'Content-Disposition': `attachment; filename="${task.id}${ext}"`,
-      'Cache-Control': 'private, max-age=3600',
-    },
-  });
+  if (!final?.url) return contentError(404, 'not_found_error', 'Task produced no downloadable file.', corsHeaders);
+  return serveResult(final.url, task.id, corsHeaders);
 }

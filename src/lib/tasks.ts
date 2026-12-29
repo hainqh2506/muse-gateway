@@ -11,8 +11,26 @@ import { baseKind, type ModelKind } from './modelKind';
 import { musePool } from './musePool';
 import { readJsonFile, writeJsonAtomic } from './safeJson';
 import { settingsService } from './settings';
+import {
+  closeScenes,
+  copySceneImages,
+  hasSceneImages,
+  holdSceneFiles,
+  MAX_RESUMES,
+  newScenes,
+  prepareResume,
+  redoList,
+  runScenes,
+  saveSceneImages,
+  SceneError,
+  type ScenePlan,
+  type SceneRecord,
+  scenesForRedo,
+  sceneViews,
+  sweepSceneInputs,
+} from './sceneRunner';
 import { taskErrorCode, type TaskErrorCode } from './taskErrors';
-import { buildTaskPrompt, signWebhook, type TaskInput } from './taskInput';
+import { buildTaskPrompt, type RedoInput, signWebhook, type TaskInput } from './taskInput';
 import { isRetryableTaskError, pickNextFairTask } from './taskQueue';
 
 // Background jobs behind /v1/tasks: a video takes minutes, longer than most
@@ -77,6 +95,11 @@ interface TaskRecord {
   };
   /** Vì sao hỏng, dạng mã. Vắng thì suy từ câu lỗi. */
   errorCode?: TaskErrorCode | null;
+  /** Dấu vân tay request, để nhận ra Idempotency-Key dùng lại cho nội dung khác. */
+  requestHash?: string | null;
+  /** Video nhiều cảnh: từng cảnh và phần thiết lập chung. */
+  scenes?: SceneRecord[];
+  scenePlan?: ScenePlan;
 }
 
 /** What a source_task resolves to: where to continue and what to attach. */
@@ -134,11 +157,18 @@ function defaultDurationSecFor(kind: ModelKind): number {
   return 15;
 }
 
+/** Số lượt tạo còn phải chờ: số cảnh chưa xong, hoặc 1 với việc thường. */
+const scenesLeft = (task: TaskRecord) =>
+  task.scenes ? task.scenes.filter((scene) => scene.status !== 'succeeded').length : 1;
+
 /** Public shape — the webhook secret, owner and origin never leave here. */
 export function taskView(task: TaskRecord, etaSeconds?: number | null, queuePosition?: number | null) {
   const final = task.media[task.media.length - 1] ?? null;
   const kind = task.kind ?? baseKind(task.model);
   let eta: number | null = etaSeconds ?? null;
+  if (eta === null && !isFinished(task) && task.scenes) {
+    eta = Math.max(30, defaultDurationSecFor(kind) * scenesLeft(task) * Math.max(1, queuePosition ?? 1));
+  }
   if (eta === null && !isFinished(task)) {
     const typical = defaultDurationSecFor(kind);
     const elapsed = task.startedAt ? Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000)) : 0;
@@ -175,16 +205,20 @@ export function taskView(task: TaskRecord, etaSeconds?: number | null, queuePosi
     error: task.error,
     error_code: task.error ? task.errorCode ?? taskErrorCode(task.error) : null,
     webhook_status: task.webhookStatus,
+    ...(task.scenes
+      ? { scenes: sceneViews(task.scenes, (file) => withOrigin(`/api/media/${file}`, task.origin)) }
+      : {}),
   };
 }
 
 interface PendingPayload {
-  input: TaskInput;
+  /** null với việc nhiều cảnh: mọi thứ cần để chạy nằm trong hồ sơ. */
+  input: TaskInput | null;
   images: string[];
   ua: string | null;
 }
 
-class TaskService {
+export class TaskService {
   private tasks: Map<string, TaskRecord> | null = null;
   private controllers = new Map<string, AbortController>();
   private pendingPayloads = new Map<string, PendingPayload>();
@@ -198,6 +232,10 @@ class TaskService {
     let resumed = 0;
     for (const task of this.tasks.values()) {
       if (isFinished(task)) continue;
+      if (task.scenes && task.scenePlan) {
+        if (this.resumeScenes(task, task.scenes, task.scenePlan)) resumed++;
+        continue;
+      }
       // Queued tasks with no ephemeral in-memory images can safely resume after a restart.
       if (task.status === 'queued' && task.request && task.request.imageCount === 0) {
         this.pendingPayloads.set(task.id, {
@@ -234,6 +272,24 @@ class TaskService {
       this.scheduleDrain();
     }
     return this.tasks;
+  }
+
+  /** Xếp lại việc nhiều cảnh dở dang: cảnh đã xong giữ nguyên, chạy tiếp từ cảnh dở. */
+  private resumeScenes(task: TaskRecord, scenes: SceneRecord[], plan: ScenePlan): boolean {
+    if (task.status === 'running') plan.resumes++;
+    if (plan.resumes > MAX_RESUMES) {
+      this.finish(task, 'failed', { error: `Gateway khởi động lại quá ${MAX_RESUMES} lần khi đang làm video này.` });
+      return false;
+    }
+    if (!hasSceneImages(task.id, plan)) {
+      this.finish(task, 'failed', { error: 'Gateway khởi động lại và không còn ảnh đầu vào của video này trên đĩa.' });
+      return false;
+    }
+    prepareResume(scenes);
+    holdSceneFiles(task.id, scenes);
+    task.status = 'queued';
+    this.pendingPayloads.set(task.id, { input: null, images: [], ua: null });
+    return true;
   }
 
   /** Total concurrent task slots the pool can reasonably drive right now. */
@@ -325,9 +381,16 @@ class TaskService {
     if (task.webhookUrl) task.webhookStatus = 'pending';
     this.controllers.delete(task.id);
     this.pendingPayloads.delete(task.id);
+    if (task.scenes) closeScenes(task.id, task.scenes);
     this.save();
+    if (task.scenes) this.sweepInputs();
     void this.deliverWebhook(task);
     this.scheduleDrain();
+  }
+
+  /** Ảnh đầu vào của việc nhiều cảnh sống lâu bằng file kết quả, để còn làm lại được cảnh. */
+  private sweepInputs() {
+    sweepSceneInputs((id) => this.store().get(id)?.finishedAt);
   }
 
   private async deliverWebhook(task: TaskRecord) {
@@ -372,6 +435,7 @@ class TaskService {
     task.status = 'running';
     task.startedAt = Date.now();
     this.save();
+    if (task.scenes && task.scenePlan) return this.runSceneTask(task, task.scenes, task.scenePlan, controller, ua);
     try {
       const attemptIdem = task.retryCount ? `${task.id}:r${task.retryCount}` : task.id;
       const result = await musePool.chat({
@@ -381,7 +445,7 @@ class TaskService {
         model: task.model,
         kind: task.kind,
         durationSec: task.durationSec,
-        imageCount: input.count,
+        imageCount: input!.count,
         ua,
         keyName: task.owner,
         endpoint: '/v1/tasks',
@@ -425,6 +489,51 @@ class TaskService {
         return;
       }
       this.finish(task, 'failed', { error: errMsg });
+    }
+  }
+
+  /** Tạo từng cảnh rồi ghép, trọn trong một chỗ của hàng đợi. */
+  private async runSceneTask(task: TaskRecord, scenes: SceneRecord[], plan: ScenePlan, controller: AbortController, ua: string | null) {
+    try {
+      const outcome = await runScenes({
+        taskId: task.id,
+        scenes,
+        plan,
+        signal: controller.signal,
+        mayRetry: !task.account,
+        save: () => {
+          if (task.status === 'running') this.save();
+        },
+        generate: ({ prompt, images, durationSec, idem }) =>
+          musePool.chat({
+            prompt,
+            images,
+            durationSec,
+            idem,
+            ua,
+            signal: controller.signal,
+            model: task.model,
+            kind: task.kind,
+            keyName: task.owner,
+            endpoint: '/v1/tasks',
+            newChat: true,
+            pinAccount: task.account,
+          }),
+      });
+      if (task.status !== 'running') return;
+      this.finish(task, 'succeeded', {
+        media: [{ url: withOrigin(outcome.url, task.origin), kind: 'video', duration_sec: outcome.durationSec }],
+        partial: outcome.partial,
+        accountId: outcome.accountId,
+      });
+    } catch (error: any) {
+      if (task.status !== 'running') return; // đã hủy
+      const message = String(error?.message || 'Generation failed.');
+      this.finish(task, 'failed', {
+        error: message,
+        errorCode: error instanceof SceneError ? error.code : 'internal',
+        threadUrl: error?.threadUrl ?? null,
+      });
     }
   }
 
@@ -523,7 +632,7 @@ class TaskService {
     const active = all.filter((t) => !isFinished(t));
     // Recent succeeded video render time average (last 20), fallback 120s.
     const recentVideos = all
-      .filter((t) => t.status === 'succeeded' && (t.kind ?? baseKind(t.model)) === 'video' && t.startedAt && t.finishedAt)
+      .filter((t) => t.status === 'succeeded' && (t.kind ?? baseKind(t.model)) === 'video' && !t.scenes && t.startedAt && t.finishedAt)
       .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
       .slice(0, 20);
     const avgVideoSec = recentVideos.length
@@ -533,7 +642,7 @@ class TaskService {
         )
       : 120;
     const capacity = Math.max(1, readyAccounts);
-    const waves = Math.floor(active.length / capacity) + 1;
+    const waves = Math.floor(active.reduce((sum, t) => sum + scenesLeft(t), 0) / capacity) + 1;
     return {
       activeTasks: active.length,
       videoEtaSeconds: avgVideoSec * waves,
@@ -573,6 +682,12 @@ class TaskService {
     return null;
   }
 
+  /** Nạp hồ sơ và chạy tiếp việc dở ngay khi gateway khởi động. */
+  start(): void {
+    this.store();
+    this.sweepInputs();
+  }
+
   /** Dashboard view: every key's tasks, with the prompt and key name the
    *  public API leaves out. Local-only — /api/* is closed to tunnel traffic. */
   dashboardList(limit: number) {
@@ -593,13 +708,15 @@ class TaskService {
   }
 
   create(input: TaskInput, images: string[], context: TaskContext): TaskRecord {
+    const id = `task_${crypto.randomBytes(12).toString('hex')}`;
+    const scenes = input.scenes && newScenes(input.scenes);
     const task: TaskRecord = {
-      id: `task_${crypto.randomBytes(12).toString('hex')}`,
+      id,
       source: context.source ?? 'api',
       status: 'queued',
       model: input.model,
       kind: musePool.kindOf(input.model),
-      prompt: buildTaskPrompt(input, musePool.kindOf(input.model)),
+      prompt: scenes ? sceneSummary(input.prompt, scenes) : buildTaskPrompt(input, musePool.kindOf(input.model)),
       durationSec: input.durationSec,
       newChat: input.newChat,
       thread: input.thread,
@@ -632,12 +749,107 @@ class TaskService {
         imageCount: images.length,
         sourceTask: input.sourceTask,
       },
+      requestHash: input.requestHash ?? null,
+      ...(scenes
+        ? {
+            scenes,
+            scenePlan: {
+              common: input.prompt,
+              ratio: input.ratio,
+              backgroundMusic: input.backgroundMusic === true,
+              images: saveSceneImages(id, images, input.imageNames ?? []),
+              format: null,
+              resumes: 0,
+            },
+          }
+        : {}),
     };
+    return this.enqueue(task, scenes ? { input: null, images: [], ua: context.ua } : { input, images, ua: context.ua });
+  }
+
+  private enqueue(task: TaskRecord, payload: PendingPayload): TaskRecord {
     this.store().set(task.id, task);
-    this.pendingPayloads.set(task.id, { input, images, ua: context.ua });
+    this.pendingPayloads.set(task.id, payload);
     this.save();
     this.scheduleDrain();
     return task;
+  }
+
+  /** Các cảnh sẽ phải tạo lại nếu sửa cảnh `index` của việc `id`. Ném câu lỗi
+   *  hợp với mã 400 khi không sửa được. `index` null = chỉ làm nốt phần dở. */
+  redoPlan(id: string, owner: string, index: number | null): { source: TaskRecord; redo: number[]; keep: number[] } {
+    const source = this.find(id, owner);
+    if (!source) throw new Error(`Không có việc "${id}" với API key này.`);
+    if (!source.scenes || !source.scenePlan) throw new Error(`Việc "${id}" không phải video nhiều cảnh nên không có cảnh để làm lại.`);
+    if (!isFinished(source)) throw new Error(`Việc "${id}" chưa xong (${source.status}); đợi xong hoặc hủy rồi mới làm lại cảnh.`);
+    if (index !== null && index >= source.scenes.length) {
+      throw new Error(`Việc "${id}" có ${source.scenes.length} cảnh; \`redo_scene.index\` phải từ 0 đến ${source.scenes.length - 1}.`);
+    }
+    if (!hasSceneImages(source.id, source.scenePlan)) {
+      throw new Error(`Ảnh đầu vào của việc "${id}" đã quá hạn giữ và bị dọn; hãy gửi lại thành việc mới.`);
+    }
+    const redo = redoList(source.scenes, index);
+    return { source, redo, keep: source.scenes.map((_, i) => i).filter((i) => !redo.includes(i)) };
+  }
+
+  /** Việc mới dùng lại các cảnh còn tốt của việc gốc; việc gốc không đổi. */
+  createRedo(
+    input: Pick<RedoInput, 'sourceTask' | 'prompt' | 'durationSec' | 'idempotencyKey' | 'webhookUrl' | 'webhookSecret'> & {
+      index: number | null;
+      requestHash?: string | null;
+    },
+    context: TaskContext,
+    /** Bỏ hết cảnh cũ, làm lại từ đầu. */
+    all = false,
+  ): TaskRecord {
+    const { source, redo: needed } = this.redoPlan(input.sourceTask, context.owner, input.index);
+    const redo = all ? source.scenes!.map((_, i) => i) : needed;
+    const plan = source.scenePlan!;
+    const id = `task_${crypto.randomBytes(12).toString('hex')}`;
+    copySceneImages(source.id, id, plan.images);
+    const scenes = scenesForRedo(
+      source.scenes!,
+      redo,
+      input.index === null ? null : { index: input.index, prompt: input.prompt, durationSec: input.durationSec },
+    );
+    holdSceneFiles(id, scenes);
+    const durationSec = scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
+    return this.enqueue(
+      {
+        id,
+        source: context.source ?? 'api',
+        status: 'queued',
+        model: source.model,
+        kind: source.kind,
+        prompt: sceneSummary(plan.common, scenes),
+        durationSec,
+        newChat: true,
+        thread: null,
+        account: source.account,
+        createdAt: Date.now(),
+        startedAt: null,
+        finishedAt: null,
+        text: null,
+        media: [],
+        partial: false,
+        threadUrl: null,
+        accountId: null,
+        error: null,
+        owner: context.owner,
+        origin: context.origin,
+        idempotencyKey: input.idempotencyKey,
+        webhookUrl: input.webhookUrl,
+        webhookSecret: input.webhookSecret,
+        webhookAllowPrivate: context.allowPrivate,
+        webhookStatus: null,
+        request: { ...source.request!, durationSec, sourceTask: source.id },
+        requestHash: input.requestHash ?? null,
+        scenes,
+        // Giữ nguyên khung hình đích để cảnh cũ và cảnh mới ghép khớp nhau.
+        scenePlan: { ...plan, resumes: 0, format: scenes.length === redo.length ? null : plan.format },
+      },
+      { input: null, images: [], ua: context.ua },
+    );
   }
 
   /** Per-key task summary for the Endpoint / API Keys dashboard. */
@@ -658,6 +870,9 @@ class TaskService {
   retryBlocker(task: TaskRecord): string | null {
     if (!isFinished(task)) return 'Task is still running.';
     if (task.source === 'chat' || !task.request) return 'Retry this from the app that sent it.';
+    if (task.scenes && task.scenePlan) {
+      return hasSceneImages(task.id, task.scenePlan) ? null : 'Ảnh đầu vào đã quá hạn giữ — gửi lại từ ứng dụng đã gửi.';
+    }
     if (task.request.imageCount > 0) return 'It used reference images, which the gateway does not keep — resend it from the app that sent it.';
     if (task.thread || task.account || !task.newChat) {
       return 'It continued an earlier Muse conversation; rerun in a new chat it would lose that context — resend it from the app that sent it.';
@@ -670,6 +885,14 @@ class TaskService {
   retry(task: TaskRecord, context: { origin: string; ua: string | null }): TaskRecord {
     const blocker = this.retryBlocker(task);
     if (blocker || !task.request) throw new Error(blocker ?? 'Cannot retry this task.');
+    if (task.scenes) {
+      // Hỏng giữa chừng thì làm nốt phần dở; đã xong thì làm lại cả video.
+      return this.createRedo(
+        { sourceTask: task.id, index: null, prompt: null, durationSec: null, idempotencyKey: null, webhookUrl: null, webhookSecret: null },
+        { owner: task.owner, origin: context.origin, ua: context.ua, allowPrivate: task.webhookAllowPrivate },
+        task.status === 'succeeded',
+      );
+    }
     const { model, prompt, ratio, durationSec, count = 1, voice = null, language = null, speed = null } = task.request;
     return this.create(
       {
@@ -711,10 +934,14 @@ class TaskService {
       const task = this.store().get(id);
       if (!task || !isFinished(task)) continue;
       for (const media of task.media) bytes += deleteLocalMedia(media.url);
+      for (const scene of task.scenes ?? []) if (scene.file) bytes += deleteLocalMedia(`/api/media/${scene.file}`);
       this.store().delete(id);
       removed++;
     }
-    if (removed) this.save();
+    if (removed) {
+      this.save();
+      this.sweepInputs();
+    }
     return { removed, bytes };
   }
 
@@ -762,6 +989,13 @@ class TaskService {
     return task;
   }
 }
+
+/** Dòng lời nhắc hiện trên dashboard cho việc nhiều cảnh. */
+const sceneSummary = (common: string, scenes: { prompt: string; durationSec: number }[]) =>
+  [
+    `[${scenes.length} cảnh] ${common}`.trim(),
+    ...scenes.map((scene, i) => `${i + 1}. (${scene.durationSec}s) ${scene.prompt}`),
+  ].join('\n');
 
 const globalForTasks = globalThis as unknown as { museTasks?: TaskService };
 export const taskService = globalForTasks.museTasks ?? new TaskService();
