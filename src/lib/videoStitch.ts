@@ -24,6 +24,11 @@ const SHARP_ENOUGH = 0.85;
 const HEAD_SEC = 0.25;
 const AUDIO_FADE_SEC = 0.1;
 const DISSOLVE_SEC = 0.3;
+/** Cân mức tiếng giữa các cảnh, đơn vị dB. */
+const SILENT_DB = -60;
+const MAX_BOOST_DB = 12;
+const MAX_DROP_DB = 6;
+const PEAK_DB = -1;
 
 /** Khung hình đích, lấy theo cảnh đầu tiên. */
 export interface ClipFormat {
@@ -557,6 +562,46 @@ async function readPcm(file: string, signal?: AbortSignal | null): Promise<Float
   return new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.byteLength & ~7)));
 }
 
+const db = (power: number) => 10 * Math.log10(power + 1e-12);
+
+/** Mức tiếng (dB) của phần được dùng: trung bình các cửa sổ 0,4 giây, bỏ
+ *  khoảng lặng để cảnh nhiều quãng nghỉ không bị coi là nhỏ tiếng. */
+function measureLevel(samples: Float32Array): { level: number; peak: number } | null {
+  const size = Math.round(AUDIO_RATE * 0.4) * 2;
+  const powers: number[] = [];
+  let peak = 0;
+  for (let from = 0; from < samples.length; from += size) {
+    const to = Math.min(samples.length, from + size);
+    let sum = 0;
+    for (let i = from; i < to; i++) {
+      sum += samples[i] * samples[i];
+      peak = Math.max(peak, Math.abs(samples[i]));
+    }
+    powers.push(sum / (to - from));
+  }
+  const mean = (list: number[]) => list.reduce((a, b) => a + b, 0) / list.length;
+  const heard = powers.filter((power) => db(power) > SILENT_DB);
+  if (!heard.length) return null;
+  const floor = mean(heard) / 10;
+  return { level: db(mean(heard.filter((power) => power >= floor))), peak };
+}
+
+/**
+ * Hệ số âm lượng cho từng đoạn để các cảnh to bằng nhau. Kéo cảnh nhỏ lên theo
+ * cảnh to nhất, tối đa 12 dB và không vượt đỉnh; cảnh nào không kéo lên nổi thì
+ * các cảnh kia hạ bớt, tối đa 6 dB. Đoạn gần như im lặng để nguyên.
+ */
+export function levelGains(used: Float32Array[]): number[] {
+  const measured = used.map(measureLevel);
+  const heard = measured.filter((m) => m !== null);
+  if (heard.length < 2) return used.map(() => 1);
+  const reach = (m: { level: number; peak: number }) =>
+    m.level + Math.min(MAX_BOOST_DB, Math.max(0, PEAK_DB - 20 * Math.log10(m.peak)));
+  const loudest = Math.max(...heard.map((m) => m.level));
+  const target = Math.max(loudest - MAX_DROP_DB, Math.min(loudest, ...heard.map(reach)));
+  return measured.map((m) => (m ? 10 ** ((Math.min(target, reach(m)) - m.level) / 20) : 1));
+}
+
 /**
  * Trộn tiếng của các đoạn vào một dải duy nhất, mỗi mẫu đặt theo mốc khung
  * hình. Chỗ nối cứng mờ chéo ~0,1 giây bằng phần tiếng dư ngoài điểm cắt của
@@ -675,6 +720,11 @@ export async function stitch(
   const placed = layout(segments.map((segment, i) => ({ ...segment, clip: clips[i] })), target.fps);
   const last = placed[placed.length - 1];
   const frames = last.start + last.outFrame - last.inFrame;
+  const sample = (frame: number) => Math.round((frame / fpsValue(target.fps)) * AUDIO_RATE) * 2;
+  const gains = levelGains(placed.map((p, i) => pcm[i].subarray(sample(p.inFrame), sample(p.outFrame))));
+  gains.forEach((gain, i) => {
+    if (gain !== 1) pcm[i] = pcm[i].map((value) => value * gain);
+  });
   const wav = `${outFile}.wav`;
   fs.writeFileSync(wav, wavFile(mixAudio(placed, pcm, target.fps)));
   try {

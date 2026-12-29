@@ -96,7 +96,7 @@ Dùng khi cần video 15–60 giây liền mạch: gateway tạo lần lượt t
 - \`scenes\`: 1–8 cảnh. Mỗi cảnh cần \`prompt\` và \`duration\` 4–15 giây; **nên để 4–10 giây**. Cảnh ngắn hơn 4 giây thì gộp vào cảnh bên cạnh. Không đặt \`duration\` ở ngoài.
 - \`transition\`: \`"continue"\` (mặc định từ cảnh 2) nối liền từ khung cuối cảnh trước; \`"cut"\` cắt sang cảnh mới. Viết lời nhắc cảnh \`continue\` như hành động diễn tiếp ngay, cùng bối cảnh; đổi góc máy hay địa điểm thì dùng \`cut\`.
 - Ảnh: \`reference_images\` dùng cho mọi cảnh, hoặc chọn riêng bằng \`reference_names: ["meo"]\` trong cảnh (vắng hoặc rỗng = dùng tất cả). \`image_url\`/\`images\`/\`first_frame\` ở ngoài chỉ dùng cho cảnh 1. Cảnh \`cut\` có thể có khung đầu riêng: \`"image_url": "…", "first_frame": true\`; cảnh \`continue\` gửi khung đầu riêng thì bị từ chối. Tối đa 15 ảnh mỗi cảnh, 24 ảnh cả video.
-- \`background_music\`: mặc định \`false\`, gateway dặn Muse không chèn nhạc nền để tiếng khỏi đổi nhạc ở chỗ nối; đặt \`true\` để bỏ lời dặn.
+- \`background_music\`: mặc định \`false\`, gateway dặn Muse không chèn nhạc nền để tiếng khỏi đổi nhạc ở chỗ nối; đặt \`true\` để bỏ lời dặn. Mức tiếng giữa các cảnh được cân cho đều khi ghép; clip riêng từng cảnh giữ tiếng gốc.
 - Cả video chiếm một chỗ trong hàng đợi, mất chừng 1–5 phút **mỗi cảnh**. Cảnh lỗi hạ tầng tự thử lại một lần; gateway khởi động lại thì làm tiếp từ cảnh dở.
 - Task trả thêm mảng \`scenes\`, mỗi cảnh có:
   - \`index\` (đếm từ 0), \`status\` (\`pending\` | \`running\` | \`succeeded\` | \`failed\` | \`cancelled\`), \`attempts\` (\`0\` = dùng lại clip của task gốc), \`error\`, \`error_code\`, \`note\`.

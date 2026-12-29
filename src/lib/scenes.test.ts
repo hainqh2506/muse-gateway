@@ -19,7 +19,7 @@ const { TaskService, taskService } = await import('./tasks.ts');
 const { apiKeyService } = await import('./apiKeys.ts');
 const { sweepMediaDir } = await import('./mediaStore.ts');
 const { buildScenePrompt, parseTaskInput } = await import('./taskInput.ts');
-const { layout, mixAudio, scanClip, probeClip, formatOf, frameDiff, similarity } = await import('./videoStitch.ts');
+const { layout, levelGains, mixAudio, scanClip, probeClip, formatOf, frameDiff, similarity } = await import('./videoStitch.ts');
 const { scenesToRedo } = await import('./sceneRunner.ts');
 const tasksRoute = await import('../app/v1/tasks/route.ts');
 const taskRoute = await import('../app/v1/tasks/[id]/route.ts');
@@ -192,6 +192,21 @@ test('tiếng đặt đúng mẫu qua nhiều chỗ nối, không trôi dần', 
   placed.forEach((p) => assert.equal(mixed[(p.start + 50 - p.inFrame) * 2000 * 2], 1));
 });
 
+test('cân mức tiếng giữa các cảnh, không vượt đỉnh, không khuếch đại khoảng lặng', () => {
+  const tone = (rmsDb: number, pause = false) =>
+    Float32Array.from({ length: 48_000 * 4 }, (_, i) => (pause && i >= 115_200 ? 0 : 10 ** (rmsDb / 20) * Math.SQRT2 * Math.sin((i >> 1) * 0.05)));
+  const dB = (gains: number[]) => gains.map((gain) => Math.round(20 * Math.log10(gain) * 10) / 10);
+  assert.deepEqual(dB(levelGains([tone(-26), tone(-36)])), [0, 10]);
+  assert.deepEqual(dB(levelGains([tone(-26), tone(-36, true)])), [0, 10]); // quãng nghỉ không tính là nhỏ tiếng
+  assert.deepEqual(dB(levelGains([tone(-20), new Float32Array(1000), tone(-75)])), [0, 0, 0]);
+  // Kém tới 24 dB: kéo lên 12, hạ cảnh to 6.
+  assert.deepEqual(dB(levelGains([tone(-16), tone(-40)])), [-6, 12]);
+  // Cảnh nhỏ mà có đỉnh cao thì không kéo lên được, cảnh kia hạ xuống.
+  const clicky = tone(-24);
+  clicky[100] = 0.9;
+  assert.deepEqual(dB(levelGains([tone(-20), clicky])), [-4, 0]);
+});
+
 // ----------------------------------------------------------- trọn đường ống
 
 test('ba cảnh nối tiếp ra một video liền mạch', { skip }, async () => {
@@ -294,6 +309,12 @@ test('một cảnh lỗi hạ tầng thì chỉ cảnh đó thử lại', { skip
   assert.equal(task.status, 'succeeded', task.error);
   assert.deepEqual([calls.length, task.scenes.map((s: any) => s.attempts)], [3, [1, 2]]);
   assert.equal(new Set(calls.map((c) => c.idem)).size, 3);
+});
+
+test('Muse bỏ kẹt một lượt: cảnh đó được thử lại dù lời Muse có chữ dễ nhầm là từ chối', { skip }, async () => {
+  reply = (call, n) => (n === 1 ? { text: 'Đang tạo video theo nội dung bạn tả', media: [], stalled: true, accountId: 'acc' } : follow(call, n));
+  const task = await make({ scenes: [scene('a')] });
+  assert.deepEqual([task.status, task.scenes[0].attempts], ['succeeded', 2]);
 });
 
 test('hỏng hẳn: nói rõ cảnh nào, cảnh xong vẫn tải được, làm nốt không tạo lại cảnh cũ', { skip }, async () => {
