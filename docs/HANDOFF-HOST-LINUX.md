@@ -130,7 +130,28 @@ systemctl --user status muse-gateway
 
 ---
 
-## 3. Đề xuất cải tiến tiếp theo (khi mở rộng pool)
-1. **Proxy Pool đa IP + Auto-failover:** Cho nhập nhiều HTTP proxy US, tự chia đều 3–4 acc/IP, tự ping sức khỏe định kỳ và tự chuyển acc sang IP dự phòng khi 1 IP chết.
-2. **Auto-stitch video dài (20–30s) bằng `ffmpeg`:** Nối các clip 8–10s bằng `first_frame` lấy từ khung hình cuối của clip trước rồi ghép thành 1 file `.mp4` liền mạch.
+## 3. Đề xuất cải tiến tiếp theo (giao Claude Code triển khai khi cần)
+
+1. **Multi-scene Video Chaining (`scenes` + `ffmpeg` last-frame bridging):**
+   - **Mục tiêu:** Tạo video dài (20–60s+) gồm nhiều cảnh nhỏ liền mạch theo kịch bản, không bị phụ thuộc việc Muse tự nối (hay bị `partial: true`).
+   - **API contract đề xuất (`POST /v1/tasks`):**
+     ```json
+     {
+       "model": "muse-video",
+       "aspect_ratio": "9:16",
+       "reference_images": [{ "url": "...", "name": "nhanvat" }],
+       "scenes": [
+         { "prompt": "Cảnh 1: ...", "duration": 8 },
+         { "prompt": "Cảnh 2: ...", "duration": 8 },
+         { "prompt": "Cảnh 3: ...", "duration": 8 }
+       ]
+     }
+     ```
+   - **Luồng xử lý phía gateway:**
+     1. Chạy tuần tự từng cảnh trên cùng task (có thể tận dụng `musePool` + `auto-retry` cho từng cảnh lẻ nếu 1 cảnh bị lỗi, không phải làm lại từ đầu).
+     2. Sau khi Cảnh $i$ xong (`mp4`), dùng `ffmpeg -sseof -0.1 -i clip_i.mp4 -frames:v 1 -q:v 2 last_frame.jpg` trích khung hình cuối cùng làm ảnh cầu nối.
+     3. Gửi Cảnh $i+1$ kèm `last_frame.jpg` (`first_frame: true`) + giữ `reference_images` nhân vật gốc (nếu có) để nối tiếp mượt mà.
+     4. Sau khi đủ các cảnh, ghép tất cả bằng `ffmpeg` (re-encode đồng bộ codec/fps/audio hoặc `concat` filter) thành 1 file `.mp4` duy nhất lưu vào `MEDIA_DIR`, cập nhật `media` và `duration_sec` tổng.
+     5. Cập nhật `SKILL.md` và unit test trong `src/lib/gateway.test.ts`.
+2. **Proxy Pool đa IP + Auto-failover:** Cho nhập nhiều HTTP proxy US, tự chia đều 3–4 acc/IP, tự ping sức khỏe định kỳ và tự chuyển acc sang IP dự phòng khi 1 IP chết.
 3. **Cảnh báo Telegram / Webhook khi pool cạn acc LIVE:** Gửi thông báo khi số acc `ready` giảm dưới ngưỡng (ví dụ < 3 acc) để kịp bổ sung lô `.txt` mới vào `batches/`.
